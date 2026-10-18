@@ -20,7 +20,7 @@ from pycaw.utils import AudioUtilities
 import screen_brightness_control as sbc
 import urllib.parse
 import webbrowser
-
+from installed_apps import find_app, launch
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)   # بدون این، روی صفحه‌های بزرگ‌شده ممکن است عکس بریده شود
 except Exception:
@@ -186,6 +186,13 @@ def handle(text):
                 if close_app(procs):
                     return f"چشم، {names[0]} بسته شد"
                 return f"{names[0]} باز نیست"
+
+    if any(w in words for w in OPEN_WORDS):
+        found = find_app(t)
+        if found:
+            spoken, app_id = found
+            launch(app_id)
+            return f"چشم، {spoken} باز شد"
 
     if any(w in t.split() for w in OPEN_WORDS):
         for names, target, procs in APPS:
