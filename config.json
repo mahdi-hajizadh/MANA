@@ -1,0 +1,13 @@
+{
+  "OllamaUrl": "http://localhost:11434",
+  "OllamaModel": "qwen3:8b",
+  "WhisperModelPath": "D:\\python\\models\\ggml-large-v3.bin",
+  "WhisperPrompt": "باز کن، ببند، صدا رو زیاد کن، صدا رو کم کن، روشنایی رو کم کن، اسکرین شات بگیر، تلگرام، کروم، یوتیوب، نوت پد",
+  "PorcupineAccessKey": "PUT_YOUR_PICOVOICE_ACCESS_KEY_HERE",
+  "PythonExe": "D:\\python\\projects\\jarvis\\jarvis\\.venv\\Scripts\\python.exe",
+  "TtsVoice": "fa-IR-FaridNeural",
+  "SpeechRms": 500,
+  "SilenceMs": 1000,
+  "NoSpeechMs": 4000,
+  "MaxRecordMs": 12000
+}

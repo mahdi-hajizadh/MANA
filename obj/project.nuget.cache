@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "dgSpecHash": "nSH5HkQ7y04=",
+  "success": true,
+  "projectFilePath": "D:\\python\\projects\\jarvis\\jarvis\\Jarvis.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\microsoft.netcore.platforms\\3.1.0\\microsoft.netcore.platforms.3.1.0.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\microsoft.win32.registry\\4.7.0\\microsoft.win32.registry.4.7.0.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\naudio\\2.2.1\\naudio.2.2.1.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\naudio.asio\\2.2.1\\naudio.asio.2.2.1.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\naudio.core\\2.2.1\\naudio.core.2.2.1.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\naudio.midi\\2.2.1\\naudio.midi.2.2.1.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\naudio.wasapi\\2.2.1\\naudio.wasapi.2.2.1.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\naudio.winforms\\2.2.1\\naudio.winforms.2.2.1.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\naudio.winmm\\2.2.1\\naudio.winmm.2.2.1.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\porcupine\\3.0.2\\porcupine.3.0.2.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\system.codedom\\8.0.0\\system.codedom.8.0.0.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\system.management\\8.0.0\\system.management.8.0.0.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\system.security.accesscontrol\\4.7.0\\system.security.accesscontrol.4.7.0.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\system.security.principal.windows\\4.7.0\\system.security.principal.windows.4.7.0.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\whisper.net\\1.7.4\\whisper.net.1.7.4.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\whisper.net.runtime\\1.7.4\\whisper.net.runtime.1.7.4.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\whisper.net.runtime.cuda\\1.7.4\\whisper.net.runtime.cuda.1.7.4.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\whisper.net.runtime.cuda.linux\\1.7.4\\whisper.net.runtime.cuda.linux.1.7.4.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\whisper.net.runtime.cuda.windows\\1.7.4\\whisper.net.runtime.cuda.windows.1.7.4.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\microsoft.netcore.app.ref\\8.0.22\\microsoft.netcore.app.ref.8.0.22.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\microsoft.windowsdesktop.app.ref\\8.0.22\\microsoft.windowsdesktop.app.ref.8.0.22.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\microsoft.aspnetcore.app.ref\\8.0.22\\microsoft.aspnetcore.app.ref.8.0.22.nupkg.sha512",
+    "C:\\Users\\MR LAPTOP\\.nuget\\packages\\microsoft.netcore.app.host.win-x64\\8.0.22\\microsoft.netcore.app.host.win-x64.8.0.22.nupkg.sha512"
+  ],
+  "logs": []
+}
