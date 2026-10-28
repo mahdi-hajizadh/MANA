@@ -5,6 +5,11 @@ import ollama
 from actions import (close_app, get_volume, google, resolve_close_processes,
                      set_brightness, set_volume, take_screenshot)
 from config import get
+from everything_search import (
+    EverythingError,
+    format_hits_fa,
+    search as everything_search,
+)
 from files import create_file, find_file, open_folder, open_path, print_file
 from installed_apps import find_app, launch
 from memory import MEM
@@ -27,8 +32,12 @@ CHAT_MODEL = get("chat_model", MODEL)
 SYSTEM = (
     "You are Mana, a Windows voice assistant. The user speaks Persian. "
     "Use tools for computer actions. You may call multiple tools in one turn for multi-step requests. "
-    "Resolve pronouns using Recent focus in the system context (e.g. «بازش کن» → open the focused file/app). "
-    "Convert Persian numbers to digits. "
+    "Resolve pronouns using Recent focus (e.g. «بازش کن», «همونو پرینت بگیر», «اولی رو باز کن»). "
+    "For finding documents on disk use find_file (Everything). "
+    "Map spoken types: ورد→docx, اکسل→xlsx, پی دی اف→pdf, پاورپوینت→pptx via the extension argument. "
+    "If find_file returns several matches, ask the user which number; do not print/open until one is chosen "
+    "(or use open_file/print_file with index 1..n after they pick). "
+    "print_file always needs confirmation. Convert Persian numbers to digits. "
     "For casual chat with no tool, reply briefly in clear Persian. "
     "Never invent that you completed an action without calling a tool."
 )
@@ -108,22 +117,37 @@ def create_file_tool(name: str, content: str = "", folder: str = "desktop"):
     """
 
 
-def print_file_tool(name: str, copies: int = 1):
+def find_file_tool(query: str, extension: str = ""):
     """
-    Print a file on the default printer (sensitive — will ask confirmation).
+    Search the whole PC with Everything for files. Returns top matches by name.
+    Use before open/print when the user asks to find a document.
 
     Args:
-        name: file name to find
+        query: file name or keywords (Persian or English), e.g. قرارداد
+        extension: optional type word or ext: ورد, اکسل, پی دی اف, پاورپوینت, pdf, docx
+    """
+
+
+def print_file_tool(name: str = "", copies: int = 1, index: int = 0):
+    """
+    Print a file (sensitive — asks confirmation first).
+    Prefer a full path, or a previous find_file result index, or a search query.
+
+    Args:
+        name: full path, file name, or empty to use focused / indexed hit
         copies: number of copies (1-10)
+        index: 1-based index into the last find_file results (اولی=1)
     """
 
 
-def open_file_tool(name: str):
+def open_file_tool(name: str = "", index: int = 0):
     """
-    Open an existing file.
+    Open a file with its default app.
+    Prefer full path, last focus, find_file index, or search query.
 
     Args:
-        name: file name
+        name: full path, file name, or empty when using index/focus
+        index: 1-based index into the last find_file results
     """
 
 
@@ -184,7 +208,7 @@ def window_control(action: str):
 TOOLS = [
     open_app, close_app_tool, set_volume_tool, change_volume,
     set_brightness_tool, take_screenshot_tool, open_website,
-    create_file_tool, print_file_tool, open_file_tool, open_folder_tool,
+    create_file_tool, find_file_tool, print_file_tool, open_file_tool, open_folder_tool,
     clipboard_summarize, clipboard_translate, read_active_window,
     set_timer_tool, cancel_timers_tool, media_control, window_control,
 ]
@@ -195,27 +219,84 @@ def _focus_context() -> str:
     pending = ""
     if MEM.pending:
         pending = f" Pending confirmation: {MEM.pending.summary}."
+    hits = (f.extra or {}).get("hits") or []
+    hit_line = ""
+    if hits:
+        names = ", ".join(f"{i+1}:{Path(p).name}" for i, p in enumerate(hits[:8]))
+        hit_line = f" Last search hits: [{names}]."
     if not f.kind:
-        return "Recent focus: none." + pending
-    return f"Recent focus: {f.kind}={f.value}." + pending
+        return "Recent focus: none." + hit_line + pending
+    return f"Recent focus: {f.kind}={f.value}." + hit_line + pending
 
 
 def _expand_pronouns(text: str) -> str:
     """Lightweight pronoun hint for the model using focus."""
     t = text.strip()
     f = MEM.focus
-    if not f.value:
-        return text
     hints = []
-    if any(w in t for w in ("بازش", "باز کنش", "بازش کن", "بازشکن")):
+    if f.value and any(w in t for w in ("بازش", "باز کنش", "بازش کن", "بازشکن", "همونو", "همینو", "همون")):
         hints.append(f"(focus {f.kind}: {f.value})")
-    if any(w in t for w in ("ببندش", "ببندش کن", "ببندشکن")):
+    if f.value and any(w in t for w in ("ببندش", "ببندش کن", "ببندشکن")):
         hints.append(f"(focus {f.kind}: {f.value})")
     if "صداشو" in t or "صداش" in t:
         hints.append("(system volume)")
+    hits = (f.extra or {}).get("hits") or []
+    if hits and any(w in t for w in ("اولی", "دومی", "سومی", "چهارمی", "پنجمی")):
+        hints.append("(use open_file/print_file with index into Last search hits)")
     if hints:
         return text + " " + " ".join(hints)
     return text
+
+
+def _ordinal_index(text: str) -> int | None:
+    t = text.strip()
+    mapping = {
+        "اولی": 1, "اولین": 1, "یکی": 1,
+        "دومی": 2, "دومین": 2,
+        "سومی": 3, "سومین": 3,
+        "چهارمی": 4, "پنجمی": 5,
+    }
+    for word, idx in mapping.items():
+        if word in t:
+            return idx
+    return None
+
+
+def _resolve_path_from_args(name: str = "", index: int = 0) -> Path | None:
+    """Resolve path from explicit path, hit index, focus, local find, or Everything."""
+    name = (name or "").strip()
+    index = int(index or 0)
+    hits = (MEM.focus.extra or {}).get("hits") or []
+
+    if index >= 1 and hits and index <= len(hits):
+        return Path(hits[index - 1])
+
+    if name and Path(name).is_file():
+        return Path(name)
+
+    # Pronouns / empty → focused file
+    if (not name or name in ("همون", "همین", "این", "focus")) and MEM.focus.kind == "file" and MEM.focus.value:
+        p = Path(MEM.focus.value)
+        if p.is_file():
+            return p
+
+    if name:
+        local = find_file(name)
+        if local:
+            return local
+        try:
+            results = everything_search(name, max_results=5)
+        except EverythingError:
+            raise
+        if len(results) == 1:
+            return Path(results[0].full_path)
+        if results:
+            MEM.set_focus("file", results[0].full_path,
+                          hits=[h.full_path for h in results])
+            raise EverythingError(
+                format_hits_fa(results) + " کدوم را می‌خواهی؟ بگو اولی، دومی، …"
+            )
+    return None
 
 
 def think(text: str, use_tools: bool = True):
@@ -263,14 +344,24 @@ def run_tool(call, *, confirmed: bool = False):
         except Exception:
             args = {}
 
+    # Print: resolve the real path first, then ask confirmation with the file name
+    if name == "print_file_tool" and not confirmed:
+        copies = int(args.get("copies", 1) or 1)
+        try:
+            found = _resolve_path_from_args(args.get("name", ""), args.get("index", 0))
+        except EverythingError as e:
+            return e.message
+        if not found:
+            return "فایل را پیدا نکردم."
+        pending_args = {"name": str(found), "copies": copies, "index": 0}
+        MEM.set_pending("print_file_tool", pending_args,
+                        f"پرینت {found.name} به تعداد {copies}")
+        return f"مطمئنی؟ پرینت {found.name} به تعداد {copies}. بگو بله یا نه."
+
     if name in SENSITIVE and not confirmed:
-        summary = f"{name} {args}"
-        if name == "print_file_tool":
-            summary = f"print {args.get('name')} x{args.get('copies', 1)}"
-        elif name == "close_app_tool":
-            summary = f"close {args.get('name')}"
+        summary = f"بستن {args.get('name')}" if name == "close_app_tool" else f"{name} {args}"
         MEM.set_pending(name, dict(args), summary)
-        return f"Are you sure? {summary}. Say yes or no."
+        return f"مطمئنی؟ {summary}. بگو بله یا نه."
 
     if name == "open_app":
         found = find_app(args.get("name", ""))
@@ -335,33 +426,49 @@ def run_tool(call, *, confirmed: bool = False):
         except Exception as e:
             return f"Could not create file: {e}"
 
+    if name == "find_file_tool":
+        query = args.get("query", "") or args.get("name", "")
+        extension = args.get("extension", "") or ""
+        try:
+            hits = everything_search(query, max_results=8, extension=extension or None)
+        except EverythingError as e:
+            return e.message
+        if not hits:
+            return "چیزی با این مشخصات پیدا نشد."
+        paths = [h.full_path for h in hits]
+        MEM.set_focus("file", paths[0], hits=paths)
+        if len(hits) == 1:
+            return f"پیدا شد: {hits[0].name}"
+        return format_hits_fa(hits) + " کدوم را می‌خواهی؟ بگو اولی، دومی، …"
+
     if name == "print_file_tool":
-        target = args.get("name", "")
         copies = int(args.get("copies", 1) or 1)
-        found = find_file(target)
-        if not found and MEM.focus.kind == "file" and MEM.focus.value:
-            focused = Path(MEM.focus.value)
-            found = find_file(MEM.focus.value) or (focused if focused.exists() else None)
+        try:
+            found = _resolve_path_from_args(args.get("name", ""), args.get("index", 0))
+        except EverythingError as e:
+            return e.message
         if not found:
-            return f"I could not find file {target}"
+            return "فایل را پیدا نکردم."
         try:
             print_file(found, copies=copies)
-            MEM.set_focus("file", str(found))
-            return f"OK, sent {found.name} to the printer ({copies}x)"
+            MEM.set_focus("file", str(found), hits=(MEM.focus.extra or {}).get("hits") or [])
+            return f"چشم، {found.name} را {copies} بار به پرینتر فرستادم."
         except Exception as e:
-            return f"Could not print: {e}"
+            return f"پرینت نشد: {e}"
 
     if name == "open_file_tool":
-        target = args.get("name", "") or (MEM.focus.value if MEM.focus.kind == "file" else "")
-        found = find_file(target)
+        try:
+            found = _resolve_path_from_args(args.get("name", ""), args.get("index", 0))
+        except EverythingError as e:
+            return e.message
         if not found:
-            return f"I could not find file {target}"
+            return "فایل را پیدا نکردم."
         try:
             open_path(found)
-            MEM.set_focus("file", str(found))
-            return f"OK, opened {found.name}"
+            MEM.set_focus("file", str(found), hits=(MEM.focus.extra or {}).get("hits") or [])
+            return f"چشم، {found.name} باز شد."
         except Exception as e:
-            return f"Could not open file: {e}"
+            return f"باز نشد: {e}"
 
     if name == "open_folder_tool":
         try:
@@ -483,6 +590,34 @@ def process(text: str):
         MEM.add_user(raw)
         MEM.add_assistant(confirmed)
         return confirmed
+
+    # Fast path: «اولی رو باز کن» / «دومی رو پرینت بگیر» using last Everything hits
+    ord_idx = _ordinal_index(raw)
+    hits = (MEM.focus.extra or {}).get("hits") or []
+    if ord_idx and hits and ord_idx <= len(hits):
+        MEM.add_user(raw)
+        if any(w in raw for w in ("پرینت", "چاپ")):
+            copies = 1
+            # crude: «۳ تا» before پرینت is handled by the LLM; ordinal path defaults to 1
+            class _Call:
+                pass
+            c = _Call()
+            c.function = type("F", (), {
+                "name": "print_file_tool",
+                "arguments": {"index": ord_idx, "copies": copies},
+            })()
+            reply = run_tool(c) or "Failed"
+        else:
+            class _Call:
+                pass
+            c = _Call()
+            c.function = type("F", (), {
+                "name": "open_file_tool",
+                "arguments": {"index": ord_idx},
+            })()
+            reply = run_tool(c) or "Failed"
+        MEM.add_assistant(reply)
+        return reply
 
     MEM.add_user(raw)
     msg = think(raw, use_tools=True)
