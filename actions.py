@@ -10,6 +10,14 @@ from PIL import ImageGrab
 from pycaw.utils import AudioUtilities
 import screen_brightness_control as sbc
 
+from files import (
+    create_file,
+    extract_filename_from_persian,
+    find_file,
+    open_folder,
+    open_path,
+    print_file,
+)
 from installed_apps import find_app, launch
 
 VK_VOLUME_MUTE = 0xAD
@@ -149,9 +157,67 @@ def set_volume(percent):
     AudioUtilities.GetSpeakers().volume_percent = max(0, min(100, float(percent)))
 
 
+def _detect_folder(t: str) -> str:
+    for alias, key in (
+        ("دسکتاپ", "desktop"),
+        ("میز کار", "desktop"),
+        ("اسناد", "documents"),
+        ("داکیومنت", "documents"),
+        ("دانلود", "downloads"),
+    ):
+        if alias in t:
+            return key
+    return "desktop"
+
+
 def handle(text):
     t = normalize(text)
     words = t.split()
+
+    # --- Files: create / print / open ---
+    print_intent = any(w in t for w in ["پرینت", "چاپ"])
+    create_intent = (
+        "فایل" in t
+        and any(w in t for w in ["بساز", "بسازید", "ایجاد", "درست کن", "بسازش"])
+    )
+    open_file_intent = (
+        "فایل" in t
+        and any(w in words for w in OPEN_WORDS)
+        and not create_intent
+        and not print_intent
+    )
+
+    if create_intent:
+        name = extract_filename_from_persian(t)
+        if not name:
+            return "Tell me the file name, for example: create a file named notes"
+        folder = _detect_folder(t)
+        path = create_file(name, folder=folder, open_after=True)
+        return f"OK, created {path}"
+
+    if print_intent:
+        name = extract_filename_from_persian(t)
+        if not name:
+            return "Tell me which file to print"
+        found = find_file(name)
+        if not found:
+            return f"I could not find file {name}"
+        print_file(found)
+        return f"OK, sent {found.name} to the printer"
+
+    if open_file_intent:
+        name = extract_filename_from_persian(t)
+        if name:
+            found = find_file(name)
+            if found:
+                open_path(found)
+                return f"OK, opened {found.name}"
+            return f"I could not find file {name}"
+
+    if any(w in t for w in ["پوشه", "فولدر"]) and any(w in words for w in OPEN_WORDS):
+        folder = _detect_folder(t)
+        path = open_folder(folder)
+        return f"OK, opened folder {path}"
 
     if "صدا" in t:
         if any(w in t for w in ["بی صدا", "میوت", "قطع"]):

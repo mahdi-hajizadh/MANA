@@ -3,6 +3,7 @@ import ollama
 from actions import (close_app, get_volume, google, resolve_close_processes,
                      set_brightness, set_volume, take_screenshot)
 from config import get
+from files import create_file, find_file, open_folder, open_path, print_file
 from installed_apps import find_app, launch
 
 MODEL = get("ollama_model", "qwen3:8b")
@@ -10,6 +11,8 @@ MODEL = get("ollama_model", "qwen3:8b")
 SYSTEM = (
     "You control a Windows computer by voice. The user speaks Persian. "
     "Choose the right tool and fill in its arguments (convert Persian numbers to digits). "
+    "For file names, use Latin letters when the user said a Latin name (e.g. x, notes, report). "
+    "Default folder for new files is desktop unless the user says documents/downloads. "
     "If no tool fits, answer briefly in English."
 )
 
@@ -72,9 +75,48 @@ def open_website(site: str):
     """
 
 
+def create_file_tool(name: str, content: str = "", folder: str = "desktop"):
+    """
+    Create a new text file on the computer and open it.
+
+    Args:
+        name: file name, e.g. notes or report.txt
+        content: optional initial text to write into the file
+        folder: where to create it: desktop, documents, or downloads
+    """
+
+
+def print_file_tool(name: str):
+    """
+    Print a file on the default Windows printer.
+
+    Args:
+        name: file name to find and print (e.g. notes.txt or report)
+    """
+
+
+def open_file_tool(name: str):
+    """
+    Open an existing file with the default Windows app.
+
+    Args:
+        name: file name to find and open
+    """
+
+
+def open_folder_tool(folder: str = "desktop"):
+    """
+    Open a user folder in File Explorer.
+
+    Args:
+        folder: desktop, documents, downloads, pictures, music, or videos
+    """
+
+
 TOOLS = [
     open_app, close_app_tool, set_volume_tool, change_volume,
     set_brightness_tool, take_screenshot_tool, open_website,
+    create_file_tool, print_file_tool, open_file_tool, open_folder_tool,
 ]
 
 
@@ -144,6 +186,47 @@ def run_tool(call):
         google(site, lucky=True)
         return f"OK, opening site {site}"
 
+    if name == "create_file_tool":
+        try:
+            path = create_file(
+                args.get("name", "untitled"),
+                content=args.get("content", "") or "",
+                folder=args.get("folder", "desktop") or "desktop",
+                open_after=True,
+            )
+            return f"OK, created {path}"
+        except Exception as e:
+            return f"Could not create file: {e}"
+
+    if name == "print_file_tool":
+        target = args.get("name", "")
+        found = find_file(target)
+        if not found:
+            return f"I could not find file {target}"
+        try:
+            print_file(found)
+            return f"OK, sent {found.name} to the printer"
+        except Exception as e:
+            return f"Could not print: {e}"
+
+    if name == "open_file_tool":
+        target = args.get("name", "")
+        found = find_file(target)
+        if not found:
+            return f"I could not find file {target}"
+        try:
+            open_path(found)
+            return f"OK, opened {found.name}"
+        except Exception as e:
+            return f"Could not open file: {e}"
+
+    if name == "open_folder_tool":
+        try:
+            path = open_folder(args.get("folder", "desktop") or "desktop")
+            return f"OK, opened folder {path}"
+        except Exception as e:
+            return f"Could not open folder: {e}"
+
     return None
 
 
@@ -157,7 +240,12 @@ def process(text: str):
 
 
 if __name__ == "__main__":
-    msg = think("ببند فایرفاکس")
-    print(msg.tool_calls or msg.content)
-    if msg.tool_calls:
-        print(run_tool(msg.tool_calls[0]))
+    for sample in (
+        "یه فایل بساز اسمش x",
+        "فایل x رو پرینت کن",
+        "فایل notes رو باز کن",
+    ):
+        msg = think(sample)
+        print(sample, "->", msg.tool_calls or msg.content)
+        if msg.tool_calls:
+            print(" ", run_tool(msg.tool_calls[0]))

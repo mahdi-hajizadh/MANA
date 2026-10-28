@@ -57,7 +57,16 @@ Silent launch without installing startup:
 ## Wake word
 Built-in openWakeWord model is still **`hey_jarvis`**. A custom **Hey Mana** model is needed to change the phrase.
 
-## Roadmap toward full Jarvis
-Already in place: always-listen wake word, tray, login auto-start, apps / volume / brightness / screenshot / web.
+## File & Windows actions
+Examples (Persian speech → action):
+- «یه فایل بساز اسمش notes» → creates `notes.txt` on Desktop and opens it
+- «فایل notes رو باز کن» → finds and opens the file
+- «فایل notes رو پرینت کن» → sends it to the default printer
+- «پوشه دانلود رو باز کن» → opens Downloads in Explorer
 
-Next capability layers (not done yet): conversation memory, multi-step tools, calendar/email/music, proactive alerts, custom wake word training.
+Files are created under your user profile (Desktop / Documents / Downloads).
+
+## Roadmap toward full Jarvis
+Already in place: always-listen wake word, tray, login auto-start, apps / volume / brightness / screenshot / web / files.
+
+Next: conversation memory, multi-step tools, calendar/email/music, proactive alerts, custom wake word.
