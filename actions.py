@@ -174,6 +174,54 @@ def handle(text):
     t = normalize(text)
     words = t.split()
 
+    if any(w in t for w in ("بس کن", "ساکت شو", "قطع کن")):
+        try:
+            from audio.tts import stop_speaking
+            stop_speaking()
+        except Exception:
+            pass
+        return "OK, stopped."
+
+    # Timers (keyword fallback)
+    if "تایمر" in t or "یادآور" in t or "آلارم" in t:
+        from timers import cancel_timers, set_timer
+        if any(w in t for w in ("لغو", "کنسل", "ببند", "کنسلش")):
+            return cancel_timers()
+        n = extract_number(t)
+        seconds = 60
+        if n is not None:
+            seconds = n * 60 if ("دقیقه" in t or n <= 180) and "ثانیه" not in t else n
+            if "ثانیه" in t:
+                seconds = n
+            elif "دقیقه" in t:
+                seconds = n * 60
+        return set_timer(seconds, message="زمان‌سنج تمام شد")
+
+    if any(w in t for w in ("پخش", "pause", "موزیک", "آهنگ")) and any(
+        w in t for w in ("قطع", "ادامه", "پخش", "بعدی", "قبلی", "توقف")
+    ):
+        from windows_ctx import media_next, media_play_pause, media_prev
+        if "بعدی" in t:
+            media_next()
+            return "OK, next track"
+        if "قبلی" in t:
+            media_prev()
+            return "OK, previous track"
+        media_play_pause()
+        return "OK, play/pause"
+
+    if "کلیپ بورد" in t or "کلیپبورد" in t or "کلیپ‌بورد" in t:
+        from windows_ctx import get_clipboard_text
+        clip = get_clipboard_text()
+        if not clip.strip():
+            return "Clipboard is empty"
+        if "خلاصه" in t:
+            from brain import _chat_about
+            return _chat_about("این متن را خلاصه کن:\n" + clip[:6000])
+        if "ترجمه" in t:
+            from brain import _chat_about
+            return _chat_about("ترجمه کن، فقط ترجمه را بده:\n" + clip[:6000])
+
     # --- Files: create / print / open ---
     print_intent = any(w in t for w in ["پرینت", "چاپ"])
     create_intent = (

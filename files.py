@@ -96,12 +96,14 @@ def open_path(path: str | Path) -> str:
     return str(path)
 
 
-def print_file(path: str | Path) -> str:
+def print_file(path: str | Path, copies: int = 1) -> str:
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(str(path))
+    copies = max(1, min(10, int(copies or 1)))
     # Windows shell verb "print" sends to the default printer
-    os.startfile(str(path), "print")  # type: ignore[attr-defined]
+    for _ in range(copies):
+        os.startfile(str(path), "print")  # type: ignore[attr-defined]
     return str(path)
 
 
