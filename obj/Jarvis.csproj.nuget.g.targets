@@ -1,9 +1,0 @@
-﻿<?xml version="1.0" encoding="utf-8" standalone="no"?>
-<Project ToolsVersion="14.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
-  <ImportGroup Condition=" '$(ExcludeRestorePackageImports)' != 'true' ">
-    <Import Project="$(NuGetPackageRoot)whisper.net.runtime.cuda.windows\1.7.4\build\Whisper.net.Runtime.Cuda.Windows.targets" Condition="Exists('$(NuGetPackageRoot)whisper.net.runtime.cuda.windows\1.7.4\build\Whisper.net.Runtime.Cuda.Windows.targets')" />
-    <Import Project="$(NuGetPackageRoot)whisper.net.runtime.cuda.linux\1.7.4\build\Whisper.net.Runtime.Cuda.Linux.targets" Condition="Exists('$(NuGetPackageRoot)whisper.net.runtime.cuda.linux\1.7.4\build\Whisper.net.Runtime.Cuda.Linux.targets')" />
-    <Import Project="$(NuGetPackageRoot)whisper.net.runtime\1.7.4\build\Whisper.net.Runtime.targets" Condition="Exists('$(NuGetPackageRoot)whisper.net.runtime\1.7.4\build\Whisper.net.Runtime.targets')" />
-    <Import Project="$(NuGetPackageRoot)porcupine\3.0.2\build\net6.0\Porcupine.targets" Condition="Exists('$(NuGetPackageRoot)porcupine\3.0.2\build\net6.0\Porcupine.targets')" />
-  </ImportGroup>
-</Project>

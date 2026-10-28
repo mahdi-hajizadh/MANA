@@ -1,91 +1,50 @@
 import ctypes
-
-VK_VOLUME_MUTE = 0xAD
-VK_VOLUME_DOWN = 0xAE
-VK_VOLUME_UP = 0xAF
-KEYEVENTF_KEYUP = 0x0002
-
-
-def press_key(vk, times=1):
-    for _ in range(times):
-        ctypes.windll.user32.keybd_event(vk, 0, 0, 0)               # دکمه را بزن
-        ctypes.windll.user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)  # دکمه را ول کن
-        
 import datetime
 import os
-from PIL import ImageGrab
 import re
 import subprocess
-from pycaw.utils import AudioUtilities
-import screen_brightness_control as sbc
 import urllib.parse
 import webbrowser
+
+from PIL import ImageGrab
+from pycaw.utils import AudioUtilities
+import screen_brightness_control as sbc
+
 from installed_apps import find_app, launch
+
+VK_VOLUME_MUTE = 0xAD
+KEYEVENTF_KEYUP = 0x0002
+
 try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)   # بدون این، روی صفحه‌های بزرگ‌شده ممکن است عکس بریده شود
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
 except Exception:
     pass
 
-SCREENSHOT_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "Jarvis")
+SCREENSHOT_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "Mana")
 
+# برای بستن برنامه: (اسم‌های گفتاری/انگلیسی، نام پردازش)
+CLOSE_APPS = [
+    (["کروم", "گوگل کروم", "chrome", "google chrome"], ["chrome.exe"]),
+    (["فایرفاکس", "firefox"], ["firefox.exe"]),
+    (["ادج", "edge", "microsoft edge"], ["msedge.exe"]),
+    (["نوت پد", "نوتپد", "notepad"], ["notepad.exe"]),
+    (["ماشین حساب", "calculator", "calc"],
+     ["CalculatorApp.exe", "Calculator.exe", "calc.exe"]),
+    (["تلگرام", "telegram"], ["Telegram.exe"]),
+]
 
-def take_screenshot():
-    os.makedirs(SCREENSHOT_DIR, exist_ok=True)
-    name = datetime.datetime.now().strftime("screenshot_%Y%m%d_%H%M%S.png")
-    path = os.path.join(SCREENSHOT_DIR, name)
-    ImageGrab.grab(all_screens=True).save(path)
-    return path
-
-# هر برنامه: (اسم‌هایی که ممکن است بگویی، چیزی که ویندوز باید باز کند)
-# (اسم‌هایی که می‌گویی, چیزی که باز می‌شود, اسم پردازش برای بستن)
-APPS = [
-    (["کروم", "گوگل کروم"], "chrome", ["chrome.exe"]),
-    (["یوتیوب"], "https://www.youtube.com", None),
-    (["نوت پد", "نوتپد"], "notepad", ["notepad.exe"]),
-    (["ماشین حساب"], "calc", ["CalculatorApp.exe", "Calculator.exe", "calc.exe"]),
+# میانبرهایی که ممکن است در StartApps نباشند (مثل URL)
+OPEN_SHORTCUTS = [
+    (["یوتیوب", "youtube"], "https://www.youtube.com"),
 ]
 
 CLOSE_WORDS = ["ببند", "ببندش", "ببندید"]
-
-# کلمه‌هایی که یعنی «باز کن» (باس را هم گذاشتم چون Whisper گاهی اشتباه می‌شنود)
 OPEN_WORDS = ["باز", "باس", "اجرا"]
 
-
-def normalize(text):
-    text = text.replace("ي", "ی").replace("ك", "ک")   # حروف عربی را فارسی کن
-    text = text.replace("\u200c", " ")                  # نیم‌فاصله ← فاصله
-    text = re.sub(r"[^\w\s]", " ", text)                # علامت‌ها را حذف کن
-    return " ".join(text.split())
-
-
-def open_target(target):
-    subprocess.Popen(["cmd", "/c", "start", "", target],
-                     creationflags=subprocess.CREATE_NO_WINDOW)
-    
-def close_app(processes):
-    closed = False
-    for p in processes:
-        r = subprocess.run(["taskkill", "/IM", p], capture_output=True,
-                           creationflags=subprocess.CREATE_NO_WINDOW)
-        closed = closed or r.returncode == 0     # کد ۰ یعنی پیدا شد و درخواست بستن فرستاده شد
-    return closed
-
-# کلمه‌هایی که جزو اسم سایت نیستند و باید دور ریخته شوند
 FILLER_WORDS = {
     "سایت", "وب", "رو", "را", "باز", "کن", "برو", "تو", "توی", "به", "بیار",
     "بالا", "یه", "یک", "لطفا", "گوگل", "بزن", "جستجو", "سرچ", "کنید",
 }
-
-
-def extract_query(t):
-    return " ".join(w for w in t.split() if w not in FILLER_WORDS)
-
-
-def google(query, lucky):
-    url = "https://www.google.com/search?q=" + urllib.parse.quote(query)
-    if lucky:
-        url += "&btnI=1"          # «I'm Feeling Lucky»: مستقیم برو به اولین نتیجه
-    webbrowser.open(url)
 
 PERSIAN_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")
 
@@ -99,12 +58,67 @@ NUMBER_WORDS = {
 }
 
 
+def press_key(vk, times=1):
+    for _ in range(times):
+        ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+
+
+def take_screenshot():
+    os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+    name = datetime.datetime.now().strftime("screenshot_%Y%m%d_%H%M%S.png")
+    path = os.path.join(SCREENSHOT_DIR, name)
+    ImageGrab.grab(all_screens=True).save(path)
+    return path
+
+
+def normalize(text):
+    text = text.replace("ي", "ی").replace("ك", "ک")
+    text = text.replace("\u200c", " ")
+    text = re.sub(r"[^\w\s]", " ", text)
+    return " ".join(text.split())
+
+
+def open_target(target):
+    subprocess.Popen(["cmd", "/c", "start", "", target],
+                     creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def close_app(processes):
+    closed = False
+    for p in processes:
+        r = subprocess.run(["taskkill", "/IM", p], capture_output=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        closed = closed or r.returncode == 0
+    return closed
+
+
+def resolve_close_processes(name):
+    """اسم برنامه (فارسی یا انگلیسی) → لیست exe یا None."""
+    target = normalize(name).lower()
+    for names, procs in CLOSE_APPS:
+        if any(n.lower() in target or target in n.lower() for n in names):
+            return procs
+    return None
+
+
+def extract_query(t):
+    return " ".join(w for w in t.split() if w not in FILLER_WORDS)
+
+
+def google(query, lucky):
+    url = "https://www.google.com/search?q=" + urllib.parse.quote(query)
+    if lucky:
+        url += "&btnI=1"
+    webbrowser.open(url)
+
+
 def extract_number(t):
-    t = t.translate(PERSIAN_DIGITS)           # ۵۰ ← 50
+    t = t.translate(PERSIAN_DIGITS)
     m = re.search(r"\d+", t)
     if m:
         return int(m.group())
-    total, found = 0, False                   # «بیست و پنج» ← 20 + 5
+    total, found = 0, False
     for w in t.split():
         if w in NUMBER_WORDS:
             total += NUMBER_WORDS[w]
@@ -113,11 +127,12 @@ def extract_number(t):
 
 
 def get_brightness():
-    return sbc.get_brightness()[0]            # فهرستی از نمایشگرهاست؛ اولی صفحه لپتاپ
+    levels = sbc.get_brightness()
+    return levels[0] if levels else 50
 
 
 def set_brightness(percent):
-    sbc.set_brightness(max(0, min(100, percent)))
+    sbc.set_brightness(max(0, min(100, int(percent))))
 
 
 def get_volume():
@@ -125,10 +140,12 @@ def get_volume():
 
 
 def set_volume(percent):
-    AudioUtilities.GetSpeakers().volume_percent = percent    # خودش بین ۰ تا ۱۰۰ نگه می‌دارد
+    AudioUtilities.GetSpeakers().volume_percent = max(0, min(100, float(percent)))
+
 
 def handle(text):
     t = normalize(text)
+    words = t.split()
 
     if "صدا" in t:
         if any(w in t for w in ["بی صدا", "میوت", "قطع"]):
@@ -139,35 +156,40 @@ def handle(text):
         more = any(w in t for w in ["زیاد", "بلند", "بیشتر"])
         less = any(w in t for w in ["کم", "آهسته", "کمتر"])
 
-        if more or less:                      # «۱۰ تا زیاد کن» یا فقط «زیاد کن»
+        if more or less:
             step = n if n is not None else 10
-            new = get_volume() + (step if more else -step)
+            new = max(0, min(100, get_volume() + (step if more else -step)))
             set_volume(new)
-            return f"چشم، صدا روی {round(max(0, min(100, new)))} شد"
+            return f"چشم، صدا روی {round(new)} شد"
 
-        if n is not None:                     # «بذار روی ۵۰»
-            set_volume(n)
-            return f"چشم، صدا روی {min(n, 100)} شد"
-        
+        if n is not None:
+            p = max(0, min(100, n))
+            set_volume(p)
+            return f"چشم، صدا روی {p} شد"
+
     if "روشنایی" in t or "نور" in t:
         n = extract_number(t)
         more = any(w in t for w in ["زیاد", "بیشتر", "بالا"])
         less = any(w in t for w in ["کم", "کمتر", "پایین"])
 
-        if more or less:
-            step = n if n is not None else 10
-            new = get_brightness() + (step if more else -step)
-            set_brightness(new)
-            return f"چشم، روشنایی روی {round(max(0, min(100, new)))} شد"
+        try:
+            if more or less:
+                step = n if n is not None else 10
+                new = max(0, min(100, get_brightness() + (step if more else -step)))
+                set_brightness(new)
+                return f"چشم، روشنایی روی {round(new)} شد"
 
-        if n is not None:
-            set_brightness(n)
-            return f"چشم، روشنایی روی {min(n, 100)} شد"
+            if n is not None:
+                p = max(0, min(100, n))
+                set_brightness(p)
+                return f"چشم، روشنایی روی {p} شد"
+        except Exception:
+            return "روشنایی این نمایشگر قابل تنظیم نیست"
+
     if "اسکرین" in t or "عکس از صفحه" in t:
         take_screenshot()
         return "چشم، اسکرین‌شات گرفته شد"
-    
-    words = t.split()
+
     if "سایت" in words:
         query = extract_query(t)
         if query:
@@ -179,13 +201,14 @@ def handle(text):
         if query:
             google(query, lucky=False)
             return f"چشم، {query} را در گوگل جستجو می‌کنم"
-    
-    if any(w in t.split() for w in CLOSE_WORDS):
-        for names, target, procs in APPS:
-            if procs and any(n in t for n in names):
+
+    if any(w in words for w in CLOSE_WORDS):
+        for names, procs in CLOSE_APPS:
+            if any(n in t for n in names):
+                label = next((n for n in names if not n.isascii()), names[0])
                 if close_app(procs):
-                    return f"چشم، {names[0]} بسته شد"
-                return f"{names[0]} باز نیست"
+                    return f"چشم، {label} بسته شد"
+                return f"{label} باز نیست"
 
     if any(w in words for w in OPEN_WORDS):
         found = find_app(t)
@@ -193,10 +216,9 @@ def handle(text):
             spoken, app_id = found
             launch(app_id)
             return f"چشم، {spoken} باز شد"
-
-    if any(w in t.split() for w in OPEN_WORDS):
-        for names, target, procs in APPS:
+        for names, url in OPEN_SHORTCUTS:
             if any(n in t for n in names):
-                open_target(target)
+                open_target(url)
                 return f"چشم، {names[0]} باز شد"
+
     return None

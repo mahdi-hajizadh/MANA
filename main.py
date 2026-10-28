@@ -1,18 +1,21 @@
 import ctypes
+import logging
 import os
 import sys
-
-os.chdir(os.path.dirname(os.path.abspath(__file__)))     # مسیرهای نسبی (jarvis.log) همیشه کنار پروژه
-
-_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-_kernel32.CreateMutexW.restype = ctypes.c_void_p
-_mutex = _kernel32.CreateMutexW(None, False, "JarvisAssistantMutex")
-if ctypes.get_last_error() == 183:                       # ERROR_ALREADY_EXISTS: نسخه دیگری در حال اجراست
-    sys.exit(0)
-
-import logging
 import threading
 import time
+
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+
+ERROR_ALREADY_EXISTS = 183
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel32.CreateMutexW.restype = ctypes.c_void_p
+_kernel32.SetLastError(0)
+_mutex = _kernel32.CreateMutexW(None, False, "ManaPythonMutex")
+_mutex_err = ctypes.get_last_error()
+if _mutex_err == ERROR_ALREADY_EXISTS:
+    print("نسخه‌ی دیگری از مانا پایتونی در حال اجراست")
+    sys.exit(0)
 
 import pystray
 import sounddevice as sd
@@ -20,19 +23,24 @@ import winsound
 from PIL import Image, ImageDraw
 
 from actions import handle
+from brain import process
 from audio import wakeword
 from audio.recorder import FRAME, SR, read_frame, record_sentence
 from audio.stt import transcribe
 from audio.tts import speak
 
-logging.basicConfig(filename="jarvis.log", level=logging.INFO,
-                    format="%(asctime)s %(message)s", encoding="utf-8")
+logging.basicConfig(
+    filename="mana.log",
+    level=logging.INFO,
+    format="%(asctime)s %(message)s",
+    encoding="utf-8",
+)
 stop = threading.Event()
 
 
 def say(msg):
-    print(msg)              # در ترمینال دیده می‌شود
-    logging.info(msg)       # در jarvis.log هم ذخیره می‌شود
+    print(msg)
+    logging.info(msg)
 
 
 def make_icon_image():
@@ -49,7 +57,7 @@ def quit_app(icon, item):
 def handle_one_command(stream):
     say("🎤 شنیدم، بگو...")
     winsound.Beep(880, 100)
-    for _ in range(5):                  # صدای بوق و ته کلمه «Jarvis» را دور بریز
+    for _ in range(5):
         read_frame(stream)
     wakeword.reset()
 
@@ -61,12 +69,22 @@ def handle_one_command(stream):
     t = time.perf_counter()
     text = transcribe(audio)
     say(f"📝 {text}   ({time.perf_counter() - t:.2f} ثانیه)")
+    if not text:
+        say("چیزی نفهمیدم")
+        return
 
-    reply = handle(text) or "این دستور را هنوز بلد نیستم"
+    try:
+        reply = process(text)
+    except Exception:
+        logging.exception("خطا در مغز (Ollama)")
+        reply = None
+    if not reply:
+        reply = handle(text)
+    reply = reply or "این دستور را هنوز بلد نیستم"
     say(f"⚙️ {reply}")
     speak(reply)
 
-    n = stream.read_available           # صدای خود جارویس را دور بریز
+    n = stream.read_available
     if n:
         stream.read(n)
     wakeword.reset()
@@ -74,6 +92,7 @@ def handle_one_command(stream):
 
 def assistant_loop():
     with sd.InputStream(samplerate=SR, channels=1, dtype="int16", blocksize=FRAME) as stream:
+        # مدل openWakeWord فعلاً hey_jarvis است؛ تا مدل سفارشی مانا ساخته شود همین را بگو
         say("آماده‌ام. بگو: Hey Jarvis")
         while not stop.is_set():
             if not wakeword.detect(read_frame(stream)):
@@ -82,14 +101,18 @@ def assistant_loop():
                 handle_one_command(stream)
             except Exception:
                 logging.exception("خطا در اجرای دستور")
-                say("⚠️ خطایی پیش آمد (جزئیات در jarvis.log)")
+                say("⚠️ خطایی پیش آمد (جزئیات در mana.log)")
             say("منتظر Hey Jarvis...")
 
 
 def main():
-    icon = pystray.Icon("jarvis", make_icon_image(), "Jarvis",
-                        menu=pystray.Menu(pystray.MenuItem("خروج", quit_app)))
-    icon.run_detached()                 # آیکون در یک رشته جدا، و حلقه اصلی در رشته اصلی می‌ماند
+    icon = pystray.Icon(
+        "mana",
+        make_icon_image(),
+        "Mana",
+        menu=pystray.Menu(pystray.MenuItem("خروج", quit_app)),
+    )
+    icon.run_detached()
     try:
         assistant_loop()
     except KeyboardInterrupt:

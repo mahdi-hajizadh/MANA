@@ -68,13 +68,13 @@ def save_wav(audio, path="last.wav"):
 
 
 with sd.InputStream(samplerate=SR, channels=1, dtype="int16", blocksize=FRAME) as stream:
-    print("بگو: Hey Jarvis  (Ctrl+C برای خروج)")
+    print("بگو: Hey Jarvis  (Ctrl+C برای خروج)  — مدل بیدارباش openWakeWord")
     try:
         while True:
             wait_for_wake(stream)
             print("🎤 شنیدم، بگو...")
             winsound.Beep(880, 100)
-            for _ in range(5):          # صدای بوق و ته کلمه «Jarvis» را دور بریز
+            for _ in range(5):          # صدای بوق و ته کلمه بیدارباش را دور بریز
                 read_frame(stream)
             wake.reset()
 

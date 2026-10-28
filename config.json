@@ -1,13 +1,10 @@
 {
-  "OllamaUrl": "http://localhost:11434",
-  "OllamaModel": "qwen3:8b",
-  "WhisperModelPath": "D:\\python\\models\\ggml-large-v3.bin",
-  "WhisperPrompt": "باز کن، ببند، صدا رو زیاد کن، صدا رو کم کن، روشنایی رو کم کن، اسکرین شات بگیر، تلگرام، کروم، یوتیوب، نوت پد",
-  "PorcupineAccessKey": "PUT_YOUR_PICOVOICE_ACCESS_KEY_HERE",
-  "PythonExe": "D:\\python\\projects\\jarvis\\jarvis\\.venv\\Scripts\\python.exe",
-  "TtsVoice": "fa-IR-FaridNeural",
-  "SpeechRms": 500,
-  "SilenceMs": 1000,
-  "NoSpeechMs": 4000,
-  "MaxRecordMs": 12000
+  "ollama_model": "qwen3:8b",
+  "whisper_model_path": "D:\\python\\models\\large-v3",
+  "whisper_device": "cuda",
+  "whisper_compute_type": "float16",
+  "whisper_prompt": " کروم رو باز کن. گوگل کروم رو باز کن. یوتیوب رو باز کن. صدا رو زیاد کن. صدا رو کم کن. اسکرین‌شات بگیر. برنامه رو ببند. صدا رو روی ۵۰ بذار. صدا رو ۱۰ تا زیاد کن. روشنایی رو روی ۷۰ بذار. روشنایی رو کم کن. سایت دیجی کالا رو باز کن. تو گوگل آب و هوا رو جستجو کن.",
+  "tts_voice": "fa-IR-FaridNeural",
+  "wake_model": "hey_jarvis",
+  "wake_threshold": 0.5
 }

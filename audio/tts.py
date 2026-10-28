@@ -5,7 +5,9 @@ import tempfile
 import edge_tts
 import pygame
 
-VOICE = "fa-IR-FaridNeural"   # صدای مرد. برای صدای زن: fa-IR-DilaraNeural
+from config import get
+
+VOICE = get("tts_voice", "fa-IR-FaridNeural")  # صدای مرد. برای صدای زن: fa-IR-DilaraNeural
 
 pygame.mixer.init()
 
@@ -15,10 +17,12 @@ async def _synth(text, path):
 
 
 def speak(text):
-    path = os.path.join(tempfile.gettempdir(), "jarvis_tts.mp3")
-    asyncio.run(_synth(text, path))          # متن ← فایل صوتی (از اینترنت)
+    if not text or not str(text).strip():
+        return
+    path = os.path.join(tempfile.gettempdir(), "mana_tts.mp3")
+    asyncio.run(_synth(text, path))
     pygame.mixer.music.load(path)
     pygame.mixer.music.play()
-    while pygame.mixer.music.get_busy():     # صبر کن تا حرف زدن تمام شود
+    while pygame.mixer.music.get_busy():
         pygame.time.wait(50)
     pygame.mixer.music.unload()

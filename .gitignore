@@ -3,9 +3,13 @@ __pycache__/
 *.py[cod]
 .env
 .vscode/
+.idea/
 
 experiments/last.wav
-
+mana.log
 jarvis.log
 
-jarvis.log
+bin/
+obj/
+*.user
+*.suo

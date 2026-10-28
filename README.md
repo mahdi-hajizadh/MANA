@@ -1,26 +1,28 @@
-# JARVIS (C# / .NET 8)
+# Mana — دستیار صوتی فارسی (Python)
 
-دستیار صوتی فارسی برای ویندوز — نسخه‌ی C#.
+دستیار صوتی ویندوز: بیدارباش → تشخیص گفتار → مغز (Ollama) → اجرا و پاسخ صوتی.
 
 ## اجرا
-1. نصب **.NET 8 SDK** (و برای GPU: CUDA 12).
-2. ساخت AccessKey رایگان از console.picovoice.ai و گذاشتن آن در `config.json` (`PorcupineAccessKey`).
-3. دانلود مدل ggml (فرمت whisper.cpp؛ مدل CTranslate2 قبلی کار نمی‌کند):
-   `curl.exe -L -o D:\python\models\ggml-large-v3.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin`
-4. مطمئن شو Ollama روشن است و `qwen3:8b` دارد؛ `PythonExe` در config به venv فعلی (که edge-tts دارد) اشاره کند.
-5. در پوشه‌ی پروژه: `dotnet run -c Release`  → آیکن در tray ظاهر می‌شود. بگو «Jarvis» و بعد دستور.
+1. ساخت venv و نصب وابستگی‌ها:
+   ```bash
+   python -m venv .venv
+   .venv\Scripts\pip install -r requirements.txt
+   ```
+2. مسیر مدل Whisper و بقیه را در `config.json` تنظیم کن.
+3. Ollama را روشن کن و مدل `qwen3:8b` (یا مقدار `ollama_model` در config) را داشته باش.
+4. اجرا:
+   ```bash
+   .venv\Scripts\python main.py
+   ```
+5. بگو «Hey Jarvis» (مدل بیدارباش فعلی openWakeWord) و بعد دستور فارسی بده.
 
 ## ساختار
-- `Listener.cs`  میکروفون + کلمه‌ی بیدارباش + تشخیص پایان صحبت
-- `Stt.cs`       Whisper (فارسی)
-- `Brain.cs` / `Tools.cs`  Ollama + tool calling
-- `Actions.cs` / `AppCatalog.cs`  صدا، روشنایی، اسکرین‌شات، باز/بستن برنامه، سایت
-- `Tts.cs`       پاسخ صوتی
-- `Program.cs`   tray + single-instance
-- `config.json`, `app_aliases.json`
+- `main.py` — tray + حلقه بیدارباش/دستور
+- `config.json` / `config.py` — تنظیمات
+- `audio/` — wakeword، recorder، STT، TTS
+- `brain.py` — Ollama + tool calling
+- `actions.py` — مسیر کلیدواژه‌ای (صدا، روشنایی، اسکرین، سایت، بستن)
+- `installed_apps.py` / `app_aliases.json` — باز کردن برنامه‌ها
 
-## تفاوت با نسخه‌ی پایتون
-- openWakeWord → Porcupine (کلمه‌ی JARVIS)
-- faster-whisper → whisper.cpp (Whisper.net)
-- VAD → تشخیص ساده با انرژی صدا (`SpeechRms` را در config تنظیم کن)
-- تنظیم صدا/روشنایی/اسکرین‌شات با NAudio / WMI / GDI+
+## نکته بیدارباش
+مدل سخت‌افزاری هنوز `hey_jarvis` است. برای «Hey Mana» باید مدل سفارشی openWakeWord ساخته شود.

@@ -10,16 +10,34 @@ for root in site.getsitepackages():
 import numpy as np
 from faster_whisper import WhisperModel
 
-MODEL_PATH = r"D:\python\models\large-v3"
-PROMPT = " کروم رو باز کن. گوگل کروم رو باز کن. یوتیوب رو باز کن. صدا رو زیاد کن. صدا رو کم کن. اسکرین‌شات بگیر. برنامه رو ببند. صدا رو روی ۵۰ بذار. صدا رو ۱۰ تا زیاد کن. روشنایی رو روی ۷۰ بذار. روشنایی رو کم کن. سایت دیجی کالا رو باز کن. تو گوگل آب و هوا رو جستجو کن."
+from config import get
 
-print("بارگذاری Whisper...")
-_model = WhisperModel(MODEL_PATH, device="cuda", compute_type="float16")
+MODEL_PATH = get("whisper_model_path", r"D:\python\models\large-v3")
+DEVICE = get("whisper_device", "cuda")
+COMPUTE_TYPE = get("whisper_compute_type", "float16")
+PROMPT = get(
+    "whisper_prompt",
+    " کروم رو باز کن. گوگل کروم رو باز کن. یوتیوب رو باز کن. صدا رو زیاد کن. صدا رو کم کن.",
+)
+
+_model = None
+
+
+def _get_model():
+    global _model
+    if _model is None:
+        print("بارگذاری Whisper...")
+        _model = WhisperModel(MODEL_PATH, device=DEVICE, compute_type=COMPUTE_TYPE)
+    return _model
 
 
 def transcribe(audio):
     audio = audio.astype(np.float32) / 32768.0
-    segments, _ = _model.transcribe(audio, language="fa", beam_size=5,
-                                    condition_on_previous_text=False,
-                                    initial_prompt=PROMPT)
+    segments, _ = _get_model().transcribe(
+        audio,
+        language="fa",
+        beam_size=5,
+        condition_on_previous_text=False,
+        initial_prompt=PROMPT,
+    )
     return " ".join(s.text.strip() for s in segments).strip()
