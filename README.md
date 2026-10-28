@@ -1,34 +1,63 @@
-# Mana — Persian Voice Assistant (Python)
+# Mana — Always-On Voice Assistant (Python)
 
-Windows tray voice assistant: wake word → speech-to-text → Ollama brain → actions + spoken reply.
+Jarvis-style Windows assistant: stays in the tray, **always listens** for the wake word, then runs your command. No need to open an app each time — install auto-start once and it comes up when Windows signs you in.
 
-## Run
-1. Create a venv and install dependencies:
+```
+Wake word → Whisper STT → Ollama brain / keyword actions → edge-tts reply
+```
+
+## Quick start
+1. Create a venv and install deps:
    ```bash
    python -m venv .venv
    .venv\Scripts\pip install -r requirements.txt
    ```
-2. Set the Whisper model path and other options in `config.json`.
-3. Start **Ollama** with the model in `ollama_model` (default: `qwen3:8b`).
-4. Launch:
+2. Edit `config.json` (Whisper path, Ollama model, TTS voice).
+3. Keep **Ollama** installed (Mana will try to start `ollama serve` if needed).
+4. Run once (console):
    ```bash
    .venv\Scripts\python main.py
    ```
-5. Say **Hey Jarvis** (current openWakeWord model), then give a Persian command.
+5. Say **Hey Jarvis**, then your Persian command.
+
+## Always on like Siri (recommended)
+Install login auto-start (hidden tray, no console):
+
+```bash
+.venv\Scripts\python main.py --install-startup
+```
+
+After that:
+- Sign out / reboot → Mana starts by itself
+- Blue tray icon = listening in the background
+- Quit from the tray menu if you need to stop it
+
+Other commands:
+```bash
+.venv\Scripts\python main.py --startup-status
+.venv\Scripts\python main.py --uninstall-startup
+```
+
+Silent launch without installing startup:
+```bash
+.venv\Scripts\pythonw main.py
+```
 
 ## Layout
 | Path | Role |
 |------|------|
-| `main.py` | Tray icon + wake/command loop |
-| `config.json` / `config.py` | Settings |
+| `main.py` | Tray + always-listen loop + startup CLI |
+| `startup.py` | Windows Startup shortcut / VBS installer |
+| `config.json` | Settings |
 | `audio/` | Wake word, recorder, STT, TTS |
-| `brain.py` | Ollama + tool calling |
-| `actions.py` | Keyword fallback (volume, brightness, screenshot, web, close app) |
-| `installed_apps.py` / `app_aliases.json` | Launch installed apps |
+| `brain.py` | Ollama tool calling |
+| `actions.py` | Keyword fallback |
+| `installed_apps.py` | Launch apps from Start menu |
 
 ## Wake word
-The built-in model is still `hey_jarvis`. A custom **Hey Mana** openWakeWord model is needed to change the phrase.
+Built-in openWakeWord model is still **`hey_jarvis`**. A custom **Hey Mana** model is needed to change the phrase.
 
-## Notes
-- Spoken commands are expected in **Persian**; UI logs and assistant replies are in **English**.
-- GPU Whisper needs a working CUDA stack for `whisper_device: cuda`.
+## Roadmap toward full Jarvis
+Already in place: always-listen wake word, tray, login auto-start, apps / volume / brightness / screenshot / web.
+
+Next capability layers (not done yet): conversation memory, multi-step tools, calendar/email/music, proactive alerts, custom wake word training.

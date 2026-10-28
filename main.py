@@ -1,33 +1,14 @@
+import argparse
 import ctypes
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
-
-ERROR_ALREADY_EXISTS = 183
-_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-_kernel32.CreateMutexW.restype = ctypes.c_void_p
-_kernel32.SetLastError(0)
-_mutex = _kernel32.CreateMutexW(None, False, "ManaPythonMutex")
-_mutex_err = ctypes.get_last_error()
-if _mutex_err == ERROR_ALREADY_EXISTS:
-    print("Another Mana instance is already running")
-    sys.exit(0)
-
-import pystray
-import sounddevice as sd
-import winsound
-from PIL import Image, ImageDraw
-
-from actions import handle
-from brain import process
-from audio import wakeword
-from audio.recorder import FRAME, SR, read_frame, record_sentence
-from audio.stt import transcribe
-from audio.tts import speak
+ROOT = os.path.dirname(os.path.abspath(__file__))
 
 logging.basicConfig(
     filename="mana.log",
@@ -35,15 +16,104 @@ logging.basicConfig(
     format="%(asctime)s %(message)s",
     encoding="utf-8",
 )
+
+_mutex = None
 stop = threading.Event()
 
 
+def _parse_args(argv=None):
+    p = argparse.ArgumentParser(description="Mana — always-on voice assistant")
+    p.add_argument(
+        "--install-startup",
+        action="store_true",
+        help="Start Mana automatically at Windows login (tray, no console)",
+    )
+    p.add_argument(
+        "--uninstall-startup",
+        action="store_true",
+        help="Remove Mana from Windows Startup",
+    )
+    p.add_argument(
+        "--startup-status",
+        action="store_true",
+        help="Show whether login auto-start is installed",
+    )
+    return p.parse_args(argv)
+
+
+def _handle_startup_cli(args):
+    from startup import install, is_installed, uninstall
+
+    if args.startup_status:
+        print("Startup: INSTALLED" if is_installed() else "Startup: not installed")
+        return 0
+    if args.install_startup:
+        path = install()
+        print(f"Installed auto-start:\n  {path}")
+        print("Mana will start when you sign in to Windows (tray icon, always listening).")
+        return 0
+    if args.uninstall_startup:
+        removed = uninstall()
+        if removed:
+            print("Removed:\n  " + "\n  ".join(removed))
+        else:
+            print("Nothing to remove (auto-start was not installed).")
+        return 0
+    return None
+
+
+def _ensure_single_instance():
+    ERROR_ALREADY_EXISTS = 183
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.SetLastError(0)
+    mutex = kernel32.CreateMutexW(None, False, "ManaPythonMutex")
+    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+        print("Another Mana instance is already running")
+        sys.exit(0)
+    return mutex
+
+
+def _ensure_ollama():
+    """If Ollama is not reachable, try to start it in the background."""
+    import urllib.request
+    from shutil import which
+
+    try:
+        urllib.request.urlopen("http://127.0.0.1:11434/", timeout=1)
+        return
+    except Exception:
+        pass
+
+    exe = which("ollama")
+    if not exe:
+        logging.warning("Ollama not running and 'ollama' not on PATH")
+        return
+    try:
+        subprocess.Popen(
+            [exe, "serve"],
+            cwd=ROOT,
+            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        logging.info("Started Ollama serve in background")
+        time.sleep(1.5)
+    except Exception:
+        logging.exception("Failed to start Ollama")
+
+
 def say(msg):
-    print(msg)
+    try:
+        print(msg)
+    except Exception:
+        pass
     logging.info(msg)
 
 
 def make_icon_image():
+    from PIL import Image, ImageDraw
+
     img = Image.new("RGB", (64, 64), "#1e1e2e")
     ImageDraw.Draw(img).ellipse((12, 12, 52, 52), fill="#4fc3f7")
     return img
@@ -54,7 +124,10 @@ def quit_app(icon, item):
     icon.stop()
 
 
-def handle_one_command(stream):
+def handle_one_command(stream, read_frame, wakeword, record_sentence, transcribe,
+                       process, handle, speak):
+    import winsound
+
     say("Listening...")
     winsound.Beep(880, 100)
     for _ in range(5):
@@ -91,26 +164,44 @@ def handle_one_command(stream):
 
 
 def assistant_loop():
+    import sounddevice as sd
+
+    from actions import handle
+    from audio import wakeword
+    from audio.recorder import FRAME, SR, read_frame, record_sentence
+    from audio.stt import transcribe
+    from audio.tts import speak
+    from brain import process
+
     with sd.InputStream(samplerate=SR, channels=1, dtype="int16", blocksize=FRAME) as stream:
-        # openWakeWord model is still hey_jarvis until a custom Mana model exists
-        say("Ready. Say: Hey Jarvis")
+        say("Ready. Always listening — say: Hey Jarvis")
+        speak("Mana is ready")
         while not stop.is_set():
             if not wakeword.detect(read_frame(stream)):
                 continue
             try:
-                handle_one_command(stream)
+                handle_one_command(
+                    stream, read_frame, wakeword, record_sentence,
+                    transcribe, process, handle, speak,
+                )
             except Exception:
                 logging.exception("Command error")
                 say("Something went wrong (see mana.log)")
             say("Waiting for Hey Jarvis...")
 
 
-def main():
+def run_assistant():
+    global _mutex
+    import pystray
+
+    _mutex = _ensure_single_instance()
+    _ensure_ollama()
+
     icon = pystray.Icon(
         "mana",
         make_icon_image(),
-        "Mana",
-        menu=pystray.Menu(pystray.MenuItem("Quit", quit_app)),
+        "Mana — listening",
+        menu=pystray.Menu(pystray.MenuItem("Quit Mana", quit_app)),
     )
     icon.run_detached()
     try:
@@ -118,8 +209,18 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        stop.set()
         icon.stop()
 
 
+def main(argv=None):
+    args = _parse_args(argv)
+    code = _handle_startup_cli(args)
+    if code is not None:
+        return code
+    run_assistant()
+    return 0
+
+
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
