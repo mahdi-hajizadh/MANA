@@ -22,7 +22,7 @@ except Exception:
 
 SCREENSHOT_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "Mana")
 
-# برای بستن برنامه: (اسم‌های گفتاری/انگلیسی، نام پردازش)
+# Close targets: (spoken Persian/English names, process names)
 CLOSE_APPS = [
     (["کروم", "گوگل کروم", "chrome", "google chrome"], ["chrome.exe"]),
     (["فایرفاکس", "firefox"], ["firefox.exe"]),
@@ -33,11 +33,12 @@ CLOSE_APPS = [
     (["تلگرام", "telegram"], ["Telegram.exe"]),
 ]
 
-# میانبرهایی که ممکن است در StartApps نباشند (مثل URL)
+# Shortcuts that may not appear in Start Apps (e.g. URLs)
 OPEN_SHORTCUTS = [
     (["یوتیوب", "youtube"], "https://www.youtube.com"),
 ]
 
+# Persian speech vocabulary (user commands stay Persian)
 CLOSE_WORDS = ["ببند", "ببندش", "ببندید"]
 OPEN_WORDS = ["باز", "باس", "اجرا"]
 
@@ -73,6 +74,7 @@ def take_screenshot():
 
 
 def normalize(text):
+    # Normalize Arabic letter forms to Persian
     text = text.replace("ي", "ی").replace("ك", "ک")
     text = text.replace("\u200c", " ")
     text = re.sub(r"[^\w\s]", " ", text)
@@ -94,12 +96,16 @@ def close_app(processes):
 
 
 def resolve_close_processes(name):
-    """اسم برنامه (فارسی یا انگلیسی) → لیست exe یا None."""
+    """Map app name (Persian or English) to exe list, or None."""
     target = normalize(name).lower()
     for names, procs in CLOSE_APPS:
         if any(n.lower() in target or target in n.lower() for n in names):
             return procs
     return None
+
+
+def _english_label(names):
+    return next((n for n in names if n.isascii()), names[0])
 
 
 def extract_query(t):
@@ -150,7 +156,7 @@ def handle(text):
     if "صدا" in t:
         if any(w in t for w in ["بی صدا", "میوت", "قطع"]):
             press_key(VK_VOLUME_MUTE)
-            return "چشم، صدا قطع شد"
+            return "OK, muted"
 
         n = extract_number(t)
         more = any(w in t for w in ["زیاد", "بلند", "بیشتر"])
@@ -160,12 +166,12 @@ def handle(text):
             step = n if n is not None else 10
             new = max(0, min(100, get_volume() + (step if more else -step)))
             set_volume(new)
-            return f"چشم، صدا روی {round(new)} شد"
+            return f"OK, volume set to {round(new)}"
 
         if n is not None:
             p = max(0, min(100, n))
             set_volume(p)
-            return f"چشم، صدا روی {p} شد"
+            return f"OK, volume set to {p}"
 
     if "روشنایی" in t or "نور" in t:
         n = extract_number(t)
@@ -177,48 +183,48 @@ def handle(text):
                 step = n if n is not None else 10
                 new = max(0, min(100, get_brightness() + (step if more else -step)))
                 set_brightness(new)
-                return f"چشم، روشنایی روی {round(new)} شد"
+                return f"OK, brightness set to {round(new)}"
 
             if n is not None:
                 p = max(0, min(100, n))
                 set_brightness(p)
-                return f"چشم، روشنایی روی {p} شد"
+                return f"OK, brightness set to {p}"
         except Exception:
-            return "روشنایی این نمایشگر قابل تنظیم نیست"
+            return "Brightness is not adjustable on this display"
 
     if "اسکرین" in t or "عکس از صفحه" in t:
         take_screenshot()
-        return "چشم، اسکرین‌شات گرفته شد"
+        return "OK, screenshot taken"
 
     if "سایت" in words:
         query = extract_query(t)
         if query:
             google(query, lucky=True)
-            return f"چشم، سایت {query} را باز می‌کنم"
+            return f"OK, opening site {query}"
 
     if "جستجو" in words or "سرچ" in words:
         query = extract_query(t)
         if query:
             google(query, lucky=False)
-            return f"چشم، {query} را در گوگل جستجو می‌کنم"
+            return f"OK, searching Google for {query}"
 
     if any(w in words for w in CLOSE_WORDS):
         for names, procs in CLOSE_APPS:
             if any(n in t for n in names):
-                label = next((n for n in names if not n.isascii()), names[0])
+                label = _english_label(names)
                 if close_app(procs):
-                    return f"چشم، {label} بسته شد"
-                return f"{label} باز نیست"
+                    return f"OK, closed {label}"
+                return f"{label} is not running"
 
     if any(w in words for w in OPEN_WORDS):
         found = find_app(t)
         if found:
             spoken, app_id = found
             launch(app_id)
-            return f"چشم، {spoken} باز شد"
+            return f"OK, opened {spoken}"
         for names, url in OPEN_SHORTCUTS:
             if any(n in t for n in names):
                 open_target(url)
-                return f"چشم، {names[0]} باز شد"
+                return f"OK, opened {_english_label(names)}"
 
     return None

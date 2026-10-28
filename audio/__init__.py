@@ -1,1 +1,1 @@
-# بستهٔ صدا: بیدارباش، ضبط، STT، TTS
+# Audio package: wake word, recorder, STT, TTS

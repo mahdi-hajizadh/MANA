@@ -10,17 +10,16 @@ from openwakeword import VAD
 from openwakeword.model import Model
 
 SR = 16000
-FRAME = 1280                # ۸۰ میلی‌ثانیه
+FRAME = 1280                # 80 ms
 FRAME_S = FRAME / SR
 WAKE_THRESHOLD = 0.5
 SPEECH_THRESHOLD = 0.5
-SILENCE_END = 0.9           # این‌قدر سکوت = جمله تمام شد
-START_TIMEOUT = 5.0         # بعد از بیدارباش، این‌قدر صبر کن تا شروع کنی
+SILENCE_END = 0.9
+START_TIMEOUT = 5.0
 MAX_SECONDS = 15
 
 wake = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
 vad = VAD()
-
 
 
 def read_frame(stream):
@@ -37,7 +36,7 @@ def wait_for_wake(stream):
 
 def record_sentence(stream):
     vad.reset_states()
-    preroll = deque(maxlen=4)       # ۴ فریم قبل از شروع حرف، تا اول کلمه بریده نشود
+    preroll = deque(maxlen=4)
     frames = []
     started = False
     silence = 0.0
@@ -53,7 +52,7 @@ def record_sentence(stream):
                 started = True
                 frames.extend(preroll)
             elif time.monotonic() - t0 > START_TIMEOUT:
-                return None         # چیزی نگفت
+                return None
         else:
             frames.append(frame)
             silence = 0.0 if speech else silence + FRAME_S
@@ -70,24 +69,24 @@ def save_wav(audio, path="last.wav"):
 
 
 with sd.InputStream(samplerate=SR, channels=1, dtype="int16", blocksize=FRAME) as stream:
-    print("بگو: Hey Jarvis  (Ctrl+C برای خروج)  — مدل بیدارباش openWakeWord")
+    print("Say: Hey Jarvis  (Ctrl+C to quit)")
     try:
         while True:
             wait_for_wake(stream)
-            print("🎤 شنیدم، بگو...")
+            print("Listening...")
             winsound.Beep(880, 100)
-            for _ in range(5):          # صدای بوق و ته کلمه بیدارباش را دور بریز
+            for _ in range(5):
                 read_frame(stream)
             wake.reset()
 
             audio = record_sentence(stream)
             if audio is None:
-                print("چیزی نشنیدم")
+                print("Heard nothing")
             else:
                 t = time.perf_counter()
                 text = transcribe(audio)
-                print(f"📝 {text}   ({time.perf_counter() - t:.2f} ثانیه)")
+                print(f"Heard: {text}   ({time.perf_counter() - t:.2f}s)")
                 result = handle(text)
-                print("⚙️", result or "این دستور را هنوز بلد نیستم")
+                print("Action:", result or "I don't know that command yet")
     except KeyboardInterrupt:
-        print("تمام")
+        print("Done")

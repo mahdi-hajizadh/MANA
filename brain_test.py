@@ -7,7 +7,7 @@ for i in range(2):
     r = ollama.chat(
         model="qwen3:8b",
         messages=[{"role": "user",
-                   "content": "از جمله «تلگرام رو باز کن» فقط اسم برنامه را بنویس."}],
-        think=False,                    # فکر کردن طولانی را خاموش کن
+                   "content": "From the sentence «تلگرام رو باز کن» write only the app name."}],
+        think=False,
     )
-    print(f"تلاش {i + 1}: {r.message.content}   ({time.perf_counter() - t:.1f} ثانیه)")
+    print(f"Try {i + 1}: {r.message.content}   ({time.perf_counter() - t:.1f}s)")

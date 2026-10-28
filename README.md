@@ -1,28 +1,34 @@
-# Mana — دستیار صوتی فارسی (Python)
+# Mana — Persian Voice Assistant (Python)
 
-دستیار صوتی ویندوز: بیدارباش → تشخیص گفتار → مغز (Ollama) → اجرا و پاسخ صوتی.
+Windows tray voice assistant: wake word → speech-to-text → Ollama brain → actions + spoken reply.
 
-## اجرا
-1. ساخت venv و نصب وابستگی‌ها:
+## Run
+1. Create a venv and install dependencies:
    ```bash
    python -m venv .venv
    .venv\Scripts\pip install -r requirements.txt
    ```
-2. مسیر مدل Whisper و بقیه را در `config.json` تنظیم کن.
-3. Ollama را روشن کن و مدل `qwen3:8b` (یا مقدار `ollama_model` در config) را داشته باش.
-4. اجرا:
+2. Set the Whisper model path and other options in `config.json`.
+3. Start **Ollama** with the model in `ollama_model` (default: `qwen3:8b`).
+4. Launch:
    ```bash
    .venv\Scripts\python main.py
    ```
-5. بگو «Hey Jarvis» (مدل بیدارباش فعلی openWakeWord) و بعد دستور فارسی بده.
+5. Say **Hey Jarvis** (current openWakeWord model), then give a Persian command.
 
-## ساختار
-- `main.py` — tray + حلقه بیدارباش/دستور
-- `config.json` / `config.py` — تنظیمات
-- `audio/` — wakeword، recorder، STT، TTS
-- `brain.py` — Ollama + tool calling
-- `actions.py` — مسیر کلیدواژه‌ای (صدا، روشنایی، اسکرین، سایت، بستن)
-- `installed_apps.py` / `app_aliases.json` — باز کردن برنامه‌ها
+## Layout
+| Path | Role |
+|------|------|
+| `main.py` | Tray icon + wake/command loop |
+| `config.json` / `config.py` | Settings |
+| `audio/` | Wake word, recorder, STT, TTS |
+| `brain.py` | Ollama + tool calling |
+| `actions.py` | Keyword fallback (volume, brightness, screenshot, web, close app) |
+| `installed_apps.py` / `app_aliases.json` | Launch installed apps |
 
-## نکته بیدارباش
-مدل سخت‌افزاری هنوز `hey_jarvis` است. برای «Hey Mana» باید مدل سفارشی openWakeWord ساخته شود.
+## Wake word
+The built-in model is still `hey_jarvis`. A custom **Hey Mana** openWakeWord model is needed to change the phrase.
+
+## Notes
+- Spoken commands are expected in **Persian**; UI logs and assistant replies are in **English**.
+- GPU Whisper needs a working CUDA stack for `whisper_device: cuda`.

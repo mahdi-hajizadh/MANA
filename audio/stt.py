@@ -15,6 +15,7 @@ from config import get
 MODEL_PATH = get("whisper_model_path", r"D:\python\models\large-v3")
 DEVICE = get("whisper_device", "cuda")
 COMPUTE_TYPE = get("whisper_compute_type", "float16")
+# Persian prompt biases Whisper toward common commands
 PROMPT = get(
     "whisper_prompt",
     " کروم رو باز کن. گوگل کروم رو باز کن. یوتیوب رو باز کن. صدا رو زیاد کن. صدا رو کم کن.",
@@ -26,7 +27,7 @@ _model = None
 def _get_model():
     global _model
     if _model is None:
-        print("بارگذاری Whisper...")
+        print("Loading Whisper...")
         _model = WhisperModel(MODEL_PATH, device=DEVICE, compute_type=COMPUTE_TYPE)
     return _model
 

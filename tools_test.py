@@ -3,7 +3,7 @@ import time
 import ollama
 
 
-# فقط تعریف می‌کنیم؛ بدنه‌شان خالی است. مدل اسم و توضیح و ورودی‌ها را از همین‌ها می‌خواند.
+# Tool stubs only; the model reads names, docs, and args from these.
 def open_app(name: str):
     """
     Open an application installed on the computer.
@@ -62,13 +62,16 @@ def open_website(site: str):
     """
 
 
-SYSTEM = ("You control a Windows computer by voice. The user speaks Persian. "
-          "Choose the right tool and fill in its arguments (convert Persian numbers to digits). "
-          "If no tool fits, answer briefly in Persian.")
+SYSTEM = (
+    "You control a Windows computer by voice. The user speaks Persian. "
+    "Choose the right tool and fill in its arguments (convert Persian numbers to digits). "
+    "If no tool fits, answer briefly in English."
+)
 
 TOOLS = [open_app, close_app, set_volume, change_volume, set_brightness,
          take_screenshot, open_website]
 
+# Sample Persian voice commands for tool-calling checks
 TESTS = [
     "تلگرام رو باز کن",
     "صدا رو بذار روی ۵۰",
@@ -91,9 +94,9 @@ for text in TESTS:
         options={"temperature": 0},
     )
     dt = time.perf_counter() - t
-    print(f"\n«{text}»   ({dt:.1f}s)")
+    print(f"\n{text!r}   ({dt:.1f}s)")
     if r.message.tool_calls:
         for c in r.message.tool_calls:
-            print(f"   ← {c.function.name}({dict(c.function.arguments)})")
+            print(f"   <- {c.function.name}({dict(c.function.arguments)})")
     else:
-        print(f"   ← (بدون ابزار) {r.message.content}")
+        print(f"   <- (no tool) {r.message.content}")

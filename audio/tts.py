@@ -7,7 +7,8 @@ import pygame
 
 from config import get
 
-VOICE = get("tts_voice", "fa-IR-FaridNeural")  # صدای مرد. برای صدای زن: fa-IR-DilaraNeural
+# Male Persian voice; female alternative: fa-IR-DilaraNeural
+VOICE = get("tts_voice", "fa-IR-FaridNeural")
 
 pygame.mixer.init()
 

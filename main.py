@@ -14,7 +14,7 @@ _kernel32.SetLastError(0)
 _mutex = _kernel32.CreateMutexW(None, False, "ManaPythonMutex")
 _mutex_err = ctypes.get_last_error()
 if _mutex_err == ERROR_ALREADY_EXISTS:
-    print("نسخه‌ی دیگری از مانا پایتونی در حال اجراست")
+    print("Another Mana instance is already running")
     sys.exit(0)
 
 import pystray
@@ -55,7 +55,7 @@ def quit_app(icon, item):
 
 
 def handle_one_command(stream):
-    say("🎤 شنیدم، بگو...")
+    say("Listening...")
     winsound.Beep(880, 100)
     for _ in range(5):
         read_frame(stream)
@@ -63,25 +63,25 @@ def handle_one_command(stream):
 
     audio = record_sentence(stream)
     if audio is None:
-        say("چیزی نشنیدم")
+        say("Heard nothing")
         return
 
     t = time.perf_counter()
     text = transcribe(audio)
-    say(f"📝 {text}   ({time.perf_counter() - t:.2f} ثانیه)")
+    say(f"Heard: {text}   ({time.perf_counter() - t:.2f}s)")
     if not text:
-        say("چیزی نفهمیدم")
+        say("Could not understand")
         return
 
     try:
         reply = process(text)
     except Exception:
-        logging.exception("خطا در مغز (Ollama)")
+        logging.exception("Brain error (Ollama)")
         reply = None
     if not reply:
         reply = handle(text)
-    reply = reply or "این دستور را هنوز بلد نیستم"
-    say(f"⚙️ {reply}")
+    reply = reply or "I don't know that command yet"
+    say(f"Action: {reply}")
     speak(reply)
 
     n = stream.read_available
@@ -92,17 +92,17 @@ def handle_one_command(stream):
 
 def assistant_loop():
     with sd.InputStream(samplerate=SR, channels=1, dtype="int16", blocksize=FRAME) as stream:
-        # مدل openWakeWord فعلاً hey_jarvis است؛ تا مدل سفارشی مانا ساخته شود همین را بگو
-        say("آماده‌ام. بگو: Hey Jarvis")
+        # openWakeWord model is still hey_jarvis until a custom Mana model exists
+        say("Ready. Say: Hey Jarvis")
         while not stop.is_set():
             if not wakeword.detect(read_frame(stream)):
                 continue
             try:
                 handle_one_command(stream)
             except Exception:
-                logging.exception("خطا در اجرای دستور")
-                say("⚠️ خطایی پیش آمد (جزئیات در mana.log)")
-            say("منتظر Hey Jarvis...")
+                logging.exception("Command error")
+                say("Something went wrong (see mana.log)")
+            say("Waiting for Hey Jarvis...")
 
 
 def main():
@@ -110,7 +110,7 @@ def main():
         "mana",
         make_icon_image(),
         "Mana",
-        menu=pystray.Menu(pystray.MenuItem("خروج", quit_app)),
+        menu=pystray.Menu(pystray.MenuItem("Quit", quit_app)),
     )
     icon.run_detached()
     try:

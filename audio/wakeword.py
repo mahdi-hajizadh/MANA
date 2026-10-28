@@ -4,7 +4,7 @@ from config import get
 
 THRESHOLD = float(get("wake_threshold", 0.5))
 
-# شناسه مدل ازپیش‌آموزش‌دیدهٔ openWakeWord (هنوز مدل سفارشی «Hey Mana» نداریم)
+# Built-in openWakeWord model id (no custom "Hey Mana" model yet)
 _WAKE_NAME = get("wake_model", "hey_jarvis")
 _model = None
 

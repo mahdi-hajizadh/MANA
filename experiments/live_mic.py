@@ -2,7 +2,7 @@ import sounddevice as sd
 import numpy as np
 
 SAMPLE_RATE = 16000
-FRAME = 1280  # ۸۰ میلی‌ثانیه
+FRAME = 1280  # 80 ms
 
 
 def on_audio(indata, frames, time, status):
@@ -13,9 +13,9 @@ def on_audio(indata, frames, time, status):
 
 with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
                     blocksize=FRAME, callback=on_audio):
-    print("گوش می‌دهم... (Ctrl+C برای خروج)")
+    print("Listening... (Ctrl+C to quit)")
     try:
         while True:
             sd.sleep(1000)
     except KeyboardInterrupt:
-        print("تمام")
+        print("Done")

@@ -16,14 +16,14 @@ def on_audio(indata, frames, time_info, status):
     now = time.monotonic()
     if score > THRESHOLD and now - last_hit > COOLDOWN:
         last_hit = now
-        print(f"شنیدم! امتیاز: {score:.2f}")
+        print(f"Wake detected! score: {score:.2f}")
 
 
 with sd.InputStream(samplerate=16000, channels=1, dtype="int16",
                     blocksize=1280, callback=on_audio):
-    print("بگو: Hey Jarvis   (Ctrl+C برای خروج)  — مدل بیدارباش openWakeWord")
+    print("Say: Hey Jarvis   (Ctrl+C to quit)")
     try:
         while True:
             sd.sleep(1000)
     except KeyboardInterrupt:
-        print("تمام")
+        print("Done")

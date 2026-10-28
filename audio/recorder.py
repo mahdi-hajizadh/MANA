@@ -5,11 +5,11 @@ import numpy as np
 from openwakeword import VAD
 
 SR = 16000
-FRAME = 1280                # ۸۰ میلی‌ثانیه
+FRAME = 1280                # 80 ms
 FRAME_S = FRAME / SR
 SPEECH_THRESHOLD = 0.5
-SILENCE_END = 0.9           # این‌قدر سکوت = جمله تمام شد
-START_TIMEOUT = 5.0         # بعد از بیدارباش، این‌قدر صبر کن تا شروع کنی
+SILENCE_END = 0.9           # this much silence ends the utterance
+START_TIMEOUT = 5.0         # wait this long after wake before giving up
 MAX_SECONDS = 15
 
 _vad = VAD()
@@ -22,7 +22,7 @@ def read_frame(stream):
 
 def record_sentence(stream):
     _vad.reset_states()
-    preroll = deque(maxlen=4)       # ۴ فریم قبل از شروع حرف، تا اول کلمه بریده نشود
+    preroll = deque(maxlen=4)       # keep a few frames so the first word is not cut
     frames = []
     started = False
     silence = 0.0
@@ -38,7 +38,7 @@ def record_sentence(stream):
                 started = True
                 frames.extend(preroll)
             elif time.monotonic() - t0 > START_TIMEOUT:
-                return None         # چیزی نگفت
+                return None
         else:
             frames.append(frame)
             silence = 0.0 if speech else silence + FRAME_S

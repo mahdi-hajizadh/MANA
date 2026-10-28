@@ -12,6 +12,7 @@ BLOCKED = [
     "on the web", "guide", "what is new", "reset preferences",
 ]
 
+# Persian filler words stripped from spoken queries
 FILLER = {
     "رو", "را", "باز", "کن", "کنید", "برو", "تو", "توی", "به", "بیار",
     "بالا", "یه", "یک", "لطفا", "برنامه", "اجرا", "بزن",
@@ -19,7 +20,7 @@ FILLER = {
 
 
 def load_installed_apps():
-    """فهرست برنامه‌های منوی Start: {اسم: شناسه}"""
+    """Return Start menu apps as {name: app_id}."""
     cmd = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json"
     try:
         r = subprocess.run(
@@ -29,18 +30,18 @@ def load_installed_apps():
             timeout=60,
         )
     except Exception as e:
-        print(f"[apps] خطا در اجرای PowerShell: {e}")
+        print(f"[apps] PowerShell error: {e}")
         return {}
 
     raw = (r.stdout or "").strip()
     if not raw:
-        print("[apps] هشدار: فهرستی از برنامه‌ها برنگشت")
+        print("[apps] warning: empty app list from PowerShell")
         return {}
 
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as e:
-        print(f"[apps] خطا در JSON برنامه‌ها: {e}")
+        print(f"[apps] JSON error: {e}")
         return {}
 
     if isinstance(data, dict):
@@ -64,7 +65,7 @@ def _load():
             if not any(b in n.lower() for b in BLOCKED)
         }
     except Exception as e:
-        print(f"[apps] خطا در بارگذاری برنامه‌ها: {e}")
+        print(f"[apps] failed to load apps: {e}")
         apps = {}
 
     aliases = {}
@@ -75,9 +76,9 @@ def _load():
             if target in apps:
                 aliases[_norm(alias).lower()] = target
             else:
-                print(f"[apps] هشدار: «{target}» در برنامه‌های نصب‌شده نیست (alias: {alias})")
+                print(f"[apps] warning: '{target}' not installed (alias: {alias})")
     except Exception as e:
-        print(f"[apps] خطا در خواندن aliasها: {e}")
+        print(f"[apps] failed to read aliases: {e}")
 
     return apps, aliases
 
@@ -86,7 +87,7 @@ APPS, ALIASES = _load()
 
 
 def find_app(t):
-    """t: متن نرمال‌شده یا اسم انگلیسی مدل. خروجی: (اسم برای گفتن, شناسه) یا None"""
+    """Match normalized/spoken text to (spoken label, app_id), or None."""
     padded = f" {_norm(t)} ".lower()
 
     for alias in sorted(ALIASES, key=len, reverse=True):
@@ -97,7 +98,6 @@ def find_app(t):
         if f" {name.lower()} " in padded:
             return name, APPS[name]
 
-    # تطبیق تقریبی روی alias و اسم‌های Start
     query = " ".join(w for w in _norm(t).lower().split() if w not in FILLER)
     if not query:
         return None
@@ -118,6 +118,6 @@ def find_app(t):
 if __name__ == "__main__":
     t0 = time.perf_counter()
     apps = load_installed_apps()
-    print(f"{len(apps)} برنامه پیدا شد ({time.perf_counter() - t0:.1f} ثانیه)\n")
+    print(f"{len(apps)} apps found ({time.perf_counter() - t0:.1f}s)\n")
     for name in sorted(apps, key=str.lower):
         print(name)
