@@ -18,11 +18,6 @@ _MONTHS = (
     "ژوئیه", "اوت", "سپتامبر", "اکتبر", "نوامبر", "دسامبر",
 )
 
-KEYEVENTF_KEYUP = 0x0002
-VK_LWIN = 0x5B
-VK_L = 0x4C
-
-
 def _fa_digits(s: str) -> str:
     return str(s).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
 
@@ -69,47 +64,71 @@ def speakable_battery() -> str:
     return f"شارژ باتری حدود {_fa_digits(pct)} درصد است {plug}."
 
 
-def _press_win_l():
-    """Simulate Win+L — most reliable lock from a tray Python app."""
-    user32 = ctypes.windll.user32
-    user32.keybd_event(VK_LWIN, 0, 0, 0)
-    time.sleep(0.05)
-    user32.keybd_event(VK_L, 0, 0, 0)
-    time.sleep(0.05)
-    user32.keybd_event(VK_L, 0, KEYEVENTF_KEYUP, 0)
-    time.sleep(0.05)
-    user32.keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0)
-
-
 def lock_workstation() -> str:
     """
     Lock the interactive Windows session.
-    Tries Win+L, then rundll32, then LockWorkStation API.
+
+    Fake Win+L keystrokes are ignored by modern Windows. Prefer the real
+    LockWorkStation API, then a fresh Python/rundll32 child process.
     """
-    errors = []
-    try:
-        _press_win_l()
-        return "صفحه قفل شد."
-    except Exception as e:
-        errors.append(f"win+l:{e}")
+    import sys
 
-    try:
-        subprocess.Popen(
-            ["rundll32.exe", "user32.dll,LockWorkStation"],
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        return "صفحه قفل شد."
-    except Exception as e:
-        errors.append(f"rundll32:{e}")
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.LockWorkStation.restype = ctypes.c_bool
 
+    # 1) Direct API in this process
     try:
-        if ctypes.windll.user32.LockWorkStation():
+        if user32.LockWorkStation():
             return "صفحه قفل شد."
-        errors.append("LockWorkStation returned 0")
-    except Exception as e:
-        errors.append(f"api:{e}")
+    except Exception:
+        pass
 
-    return "نتونستم صفحه را قفل کنم."
+    # 2) Fresh Python process (avoids tray/pygame host quirks)
+    try:
+        creation = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+        detached = getattr(subprocess, "DETACHED_PROCESS", 0x8)
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import ctypes; ctypes.windll.user32.LockWorkStation()",
+            ],
+            creationflags=creation | detached,
+            close_fds=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        time.sleep(0.35)
+        return "صفحه قفل شد."
+    except Exception:
+        pass
+
+    # 3) Classic rundll32 (do not use CREATE_NO_WINDOW — can block lock)
+    try:
+        subprocess.Popen(["rundll32.exe", "user32.dll,LockWorkStation"])
+        time.sleep(0.35)
+        return "صفحه قفل شد."
+    except Exception:
+        pass
+
+    # 4) PowerShell P/Invoke
+    try:
+        ps = (
+            "Add-Type -TypeDefinition '"
+            "using System.Runtime.InteropServices;"
+            "public class W { [DllImport(\"user32.dll\")] public static extern bool LockWorkStation(); }"
+            "'; [W]::LockWorkStation()"
+        )
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        time.sleep(0.4)
+        return "صفحه قفل شد."
+    except Exception:
+        pass
+
+    return "نتونستم صفحه را قفل کنم. از کیبورد Win+L را بزن."
 
 
 def open_settings(page: str = "") -> str:
