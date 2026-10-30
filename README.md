@@ -1,48 +1,48 @@
-# Mana — Always-On Voice Assistant (Python)
+# Mana v0.2.0 — Always-On Persian Voice Assistant (Windows)
 
-Jarvis-style Windows assistant: tray icon, always listens for the wake word, then runs commands with memory, confirmations, and multi-step tools.
+Tray voice assistant: wake word → Whisper → Ollama tools → Windows actions → spoken reply.
+
+**Release:** [v0.2.0 on GitHub](https://github.com/mahdi-hajizadh/MANA/releases/tag/v0.2.0)
 
 ```
-Wake word → Whisper STT → Mana brain (memory + tools) → actions → sentence TTS
+Hey Jarvis → record → STT → brain/tools → TTS
 ```
 
-## Quick start
-```bash
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python main.py
-```
+## Install
+1. Install **Python 3.11+**, **Ollama** (`ollama pull qwen3:8b`), and optionally **Everything**.
+2. Clone or download this release.
+3. Edit `config.json` (Whisper model path, voices, models).
+4. Setup:
+   ```bash
+   python -m venv .venv
+   .venv\Scripts\pip install -r requirements.txt
+   .venv\Scripts\python main.py
+   ```
+5. Auto-start at login:
+   ```bash
+   .venv\Scripts\python main.py --install-startup
+   ```
 
-Always-on at login:
-```bash
-.venv\Scripts\python main.py --install-startup
-```
+Say **Hey Jarvis**, then a Persian command. Keep **Everything** running if you want full-disk file search.
 
-Say **Hey Jarvis**, then a Persian command.
+## Features (v0.2.0)
+| Area | What you get |
+|------|----------------|
+| Brain | Memory, focus pronouns, multi-tool, print/close confirm, Persian chat |
+| Voice | Sentence TTS, barge-in, tray always-listen |
+| Files | Create / open / print + Everything search |
+| System | Apps, volume, brightness, screenshot, web, clipboard, timers, media, windows |
 
-## What works now
-| Area | Features |
-|------|----------|
-| Brain | Conversation memory, pronoun focus («بازش کن»), multi-tool steps, yes/no confirm for print/close, Persian chat replies |
-| Voice | Sentence-by-sentence TTS, barge-in (loud speech / «بس کن»), always-listen tray |
-| Files | Create / open / print (with copies) under Desktop/Documents/Downloads |
-| System | Volume, brightness, screenshot, websites, apps |
-| Context | Clipboard summarize/translate, active window title |
-| Extra | Timers/reminders, media keys, minimize/maximize window |
+## Config
+See `config.json`: `ollama_model`, `chat_model`, Whisper path/device, `tts_voice`, wake settings.
 
-## Config (`config.json`)
-- `ollama_model` — tool-calling model
-- `chat_model` — optional separate model for free chat / clipboard (defaults to same)
-- Whisper / TTS / wake settings
+## Roadmap (after this release)
+1. Siri-like overlay UI when woken  
+2. Custom wake word **Hey Mana**  
+3. Offline TTS (Piper)  
+4. Screen OCR / UI click  
 
-## Not done yet (roadmap)
-- Custom wake word **«مانا»** (train openWakeWord; still `hey_jarvis`)
-- Offline TTS (Piper) for air-gapped / sellable builds
-- Everything SDK fast file search
-- Screen OCR / UI click («این چی نوشته؟», «روی ارسال کلیک کن»)
-- Richer calendar/email integrations
+Details: `ROADMAP.md` · history: `CHANGELOG.md`
 
-See `ROADMAP.md` for the full backlog.
-
-## Layout
-`main.py`, `brain.py`, `memory.py`, `actions.py`, `files.py`, `windows_ctx.py`, `timers.py`, `startup.py`, `audio/`, `config.json`
+## License / selling note
+Personal use is fine. Before commercial sale, re-check licenses for Everything SDK usage, TTS voices, and any future custom wake-word training data.

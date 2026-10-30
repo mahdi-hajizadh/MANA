@@ -1,5 +1,7 @@
 # Mana roadmap
 
+**Current stable line:** `v0.2.0` (GitHub Releases). Next product push: Siri-like overlay UI, then custom wake word.
+
 ## Done in current tree
 - [x] Conversation memory + focus for pronouns
 - [x] Multi-step tool calls in one turn
