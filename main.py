@@ -246,6 +246,9 @@ def run_assistant():
     global _mutex
     import pystray
 
+    # Import heavy deps before opening the UI, so a missing package fails cleanly
+    from actions import handle  # noqa: F401
+    from brain import process  # noqa: F401
     from ui.overlay import get_overlay
 
     _mutex = _ensure_single_instance()
