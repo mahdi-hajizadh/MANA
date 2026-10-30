@@ -1,0 +1,217 @@
+"""
+Deterministic intent routing for Mana.
+
+LLM tools are expensive and flaky for short Persian commands. This module
+classifies the utterance first so process() can take a reliable path.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+
+# --- Quit Mana (exact / short phrases only; never stem «تمام») ---
+QUIT_EXACT = {
+    "بستش", "ببندش", "بستشو", "ببندشو", "بسته شو", "ببند",
+    "خاموش", "خاموش شو", "خاموش شد", "خاموششو", "خاموششد", "خاموشش", "خاموش بشو",
+    "خروج", "خداحافظ", "خدا حافظ", "خدانگهدار", "خدا نگهدار",
+    "مانا رو ببند", "برنامه رو ببند", "خودت رو ببند", "خودتو ببند", "خودت را ببند",
+    "از برنامه خارج", "خروج از مانا", "برو کنار",
+}
+QUIT_PHRASES = (
+    "خاموش شو", "خاموشش کن", "خاموش بشو", "خاموش شد",
+    "بسته شو", "ببندش کن",
+    "خودت رو ببند", "خودتو ببند", "خودت را ببند",
+    "مانا رو ببند", "برنامه رو ببند", "از برنامه خارج", "خروج از مانا",
+    "خداحافظ", "خدا حافظ", "خدانگهدار", "خدا نگهدار", "برو کنار",
+)
+
+STOP_PHRASES = ("بس کن", "ساکت شو", "قطع کن", "دیگه حرف نزن", "ساکت")
+
+YES = {"بله", "آره", "آری", "بلی", "yes", "y", "ok", "okay", "باشه", "حتما", "انجام بده", "مطمئنم"}
+NO = {"نه", "نخیر", "no", "n", "لغو", "بیخیال", "نکن", "صرف نظر"}
+
+CHAT_MARKERS = (
+    "سلام", "درود", "چطوری", "چطوره", "خوبی", "خوبید", "احوال", "حالت",
+    "چه خبر", "صبح بخیر", "شب بخیر", "ممنون", "مرسی", "عاشقتم", "دوست دارم",
+    "حرف بزن", "گپ بزن", "صحبت", "کی هستی", "اسمت چیه", "معارفه",
+)
+
+CAPABILITY_ASK = (
+    "قابلیت", "چی بلدی", "چه کار", "کارهایی", "کارایی", "دستور",
+    "چیکار", "چی کار", "میتونی", "می‌تونی", "بلدی", "چیکارا",
+)
+CAPABILITY_WANT = (
+    "بگو", "توضیح", "ببین", "چیه", "کامل", "تمامی", "لیست", "چی هست",
+)
+
+# Clear OS / PC verbs — prefer deterministic tools / actions.handle
+ACTION_VERBS = (
+    "باز کن", "بازش کن", "ببند", "ببندش", "بساز", "درست کن", "ایجاد",
+    "پرینت", "چاپ", "جستجو", "سرچ", "پیدا کن",
+    "صدا", "ولوم", "روشنایی", "نور",
+    "اسکرین", "عکس از صفحه",
+    "سایت", "گوگل",
+    "تایمر", "یادآور", "آلارم",
+    "کلیپبورد", "کلیپ بورد", "کلیپ‌بورد",
+    "آهنگ", "موزیک", "پخش",
+    "کوچک کن", "بزرگ کن", "مینیمایز", "ماکسیمایز",
+    "پوشه", "فولدر", "فایل",
+)
+
+ACTION_APPS = (
+    "کروم", "تلگرام", "ورد", "اکسل", "نوت", "اسپاتیفای", "دیسکورد",
+    "یوتیوب", "واتساپ", "edge", "اج",
+)
+
+OTHER_APP_CLOSE = ("کروم", "تلگرام", "ورد", "اکسل", "نوت پد", "پنجره", "فایل", "سایت")
+
+
+@dataclass(frozen=True)
+class Intent:
+    kind: str  # quit|stop|confirm_yes|confirm_no|confirm_wait|capability|chat|focus|action|unknown
+    text: str
+    confidence: float = 0.8
+    ordinal: int | None = None
+    wants_print: bool = False
+
+
+def normalize(text: str) -> str:
+    t = (text or "").strip().lower()
+    return t.strip("۔.!?؟،, ").strip()
+
+
+def is_yes(text: str) -> bool:
+    t = normalize(text)
+    if t in YES:
+        return True
+    return any(p in t for p in ("بله", "آره", "باشه", "حتما", "انجام بده", "yes", "ok"))
+
+
+def is_no(text: str) -> bool:
+    t = normalize(text)
+    if t in NO:
+        return True
+    return any(p in t for p in ("نه", "نخیر", "لغو", "بیخیال", "نکن", "no"))
+
+
+def wants_quit(text: str) -> bool:
+    t = normalize(text)
+    if not t:
+        return False
+    compact = t.replace(" ", "").replace("‌", "")
+    if any(a in t for a in OTHER_APP_CLOSE):
+        if "مانا" not in t and "برنامه" not in t and "خودت" not in t:
+            return False
+    if t in QUIT_EXACT or compact in {x.replace(" ", "").replace("‌", "") for x in QUIT_EXACT}:
+        return True
+    if len(t) <= 16 and any(p in t for p in QUIT_PHRASES):
+        return True
+    if compact in ("چاربیس", "خداحافط", "خداحافظ"):
+        return True
+    return False
+
+
+def wants_stop(text: str) -> bool:
+    t = normalize(text)
+    return any(w in t for w in STOP_PHRASES)
+
+
+def is_capability(text: str) -> bool:
+    t = normalize(text)
+    ask = any(w in t for w in CAPABILITY_ASK)
+    want = any(w in t for w in CAPABILITY_WANT)
+    return ask and want
+
+
+def is_chat(text: str) -> bool:
+    t = normalize(text)
+    if is_capability(t):
+        return True
+    if any(m in t for m in CHAT_MARKERS):
+        if looks_like_action(t):
+            return False
+        return True
+    # Long explain without PC verbs
+    if any(w in t for w in ("کامل", "مفصل", "جزئیات", "توضیح بده")) and not looks_like_action(t):
+        return True
+    return False
+
+
+def looks_like_action(text: str) -> bool:
+    t = normalize(text)
+    if any(v in t for v in ACTION_VERBS):
+        return True
+    # «کروم» alone after wake often means open
+    if any(a in t for a in ACTION_APPS) and any(
+        w in t for w in ("باز", "ببند", "بیار", "بزن", "کن")
+    ):
+        return True
+    # Pronoun actions against focus
+    if any(w in t for w in ("بازش کن", "ببندش", "همونو", "همینو", "اونو")):
+        return True
+    return False
+
+
+_ORDINAL = {
+    "اولی": 1, "اول": 1, "یکمی": 1, "۱": 1, "1": 1,
+    "دومی": 2, "دوم": 2, "۲": 2, "2": 2,
+    "سومی": 3, "سوم": 3, "۳": 3, "3": 3,
+    "چهارمی": 4, "چهارم": 4, "۴": 4, "4": 4,
+    "پنجمی": 5, "پنجم": 5, "۵": 5, "5": 5,
+}
+
+
+def ordinal_index(text: str) -> int | None:
+    t = normalize(text)
+    for k, v in _ORDINAL.items():
+        if re.search(rf"(^|[^\w]){re.escape(k)}([^\w]|$)", t):
+            return v
+    return None
+
+
+def classify(text: str, *, has_pending: bool = False, has_hits: bool = False) -> Intent:
+    """Return the best routing intent for this utterance."""
+    raw = (text or "").strip()
+    t = normalize(raw)
+    if not t:
+        return Intent("unknown", raw, 0.0)
+
+    if wants_quit(t):
+        return Intent("quit", raw, 1.0)
+
+    if wants_stop(t):
+        return Intent("stop", raw, 0.95)
+
+    if has_pending:
+        if is_yes(t):
+            return Intent("confirm_yes", raw, 0.95)
+        if is_no(t):
+            return Intent("confirm_no", raw, 0.95)
+        # Still waiting — but allow clear new action to cancel pending implicitly upstream
+        if not looks_like_action(t) and not is_chat(t):
+            return Intent("confirm_wait", raw, 0.7)
+
+    ord_i = ordinal_index(t) if has_hits else None
+    if ord_i and has_hits:
+        return Intent(
+            "focus",
+            raw,
+            0.9,
+            ordinal=ord_i,
+            wants_print=any(w in t for w in ("پرینت", "چاپ")),
+        )
+
+    if is_capability(t):
+        return Intent("capability", raw, 0.95)
+
+    if looks_like_action(t):
+        return Intent("action", raw, 0.85)
+
+    if is_chat(t):
+        return Intent("chat", raw, 0.8)
+
+    # Short vague → chat; otherwise try action/tools
+    if len(t) < 18:
+        return Intent("chat", raw, 0.55)
+    return Intent("action", raw, 0.5)

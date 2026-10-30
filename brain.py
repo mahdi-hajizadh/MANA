@@ -13,6 +13,8 @@ from everything_search import (
 )
 from files import create_file, find_file, open_folder, open_path, print_file
 from installed_apps import find_app, launch
+import intent as intent_mod
+from intent import Intent, classify, wants_quit
 from memory import MEM
 from timers import cancel_timers, set_timer
 from windows_ctx import (
@@ -68,15 +70,6 @@ SYSTEM = (
     "Never invent that you completed an action without calling a tool."
 )
 
-# Greetings / hangout — route to chat model without tools (never the slow tools path)
-_CHAT_MARKERS = (
-    "سلام", "درود", "چطوری", "چطوره", "خوبی", "خوبید", "احوال", "حالت",
-    "چه خبر", "صبح بخیر", "شب بخیر", "ممنون", "مرسی", "عاشقتم", "دوست دارم",
-    "حرف بزن", "گپ بزن", "صحبت", "کی هستی", "اسمت چیه", "معارفه",
-    "قابلیت", "چی بلدی", "چه کارا", "چه کارهایی", "کارهایی که", "کارایی که",
-    "دستور", "کمکم کن چی", "میتونی انجام", "می‌تونی انجام", "چیکارا", "چی کارا",
-)
-
 # Instant spoken answer — no Ollama wait for «چه کار می‌تونی بکنی»
 _CAPABILITIES_FA = (
     "من مانا هستم. "
@@ -92,47 +85,8 @@ SENSITIVE = {"close_app_tool", "print_file_tool", "delete_file_tool"}
 # Returned by process() so main can exit Mana for real
 QUIT_TOKEN = "__MANA_QUIT__"
 
-# Close Mana itself. Do NOT use short stems like «تمام» — matches «تمامی» and kills sessions.
-_QUIT_EXACT = {
-    "بستش", "ببندش", "بستشو", "ببندشو", "بسته شو", "ببند",
-    "خاموش", "خاموش شو", "خاموش شد", "خاموششو", "خاموششد", "خاموشش", "خاموش بشو",
-    "خروج", "خداحافظ", "خدا حافظ", "خدانگهدار", "خدا نگهدار",
-    "مانا رو ببند", "برنامه رو ببند", "خودت رو ببند", "خودتو ببند", "خودت را ببند",
-    "از برنامه خارج", "خروج از مانا", "برو کنار",
-}
-# Multi-word / clear phrases only (substring OK because they are specific)
-_QUIT_PHRASES = (
-    "خاموش شو", "خاموشش کن", "خاموش بشو", "خاموش شد",
-    "بسته شو", "ببندش کن",
-    "خودت رو ببند", "خودتو ببند", "خودت را ببند",
-    "مانا رو ببند", "برنامه رو ببند", "از برنامه خارج", "خروج از مانا",
-    "خداحافظ", "خدا حافظ", "خدانگهدار", "خدا نگهدار", "برو کنار",
-)
-
-
-YES = {"بله", "آره", "آری", "بلی", "yes", "y", "ok", "okay", "باشه", "حتما", "انجام بده", "مطمئنم"}
-NO = {"نه", "نخیر", "no", "n", "لغو", "بیخیال", "نکن", "صرف نظر"}
-
-
-def wants_quit(text: str) -> bool:
-    t = (text or "").strip().lower()
-    if not t:
-        return False
-    t = t.strip("۔.!?؟،, ").strip()
-    compact = t.replace(" ", "").replace("‌", "")
-    # Closing another app is not quitting Mana
-    if any(a in t for a in ("کروم", "تلگرام", "ورد", "اکسل", "نوت پد", "پنجره", "فایل", "سایت")):
-        if "مانا" not in t and "برنامه" not in t and "خودت" not in t:
-            return False
-    # Whole utterance must be a quit command (avoids «تمامی …» false positive)
-    if t in _QUIT_EXACT or compact in {x.replace(" ", "").replace("‌", "") for x in _QUIT_EXACT}:
-        return True
-    # Short session utterances only
-    if len(t) <= 16 and any(p in t for p in _QUIT_PHRASES):
-        return True
-    if compact in ("چاربیس", "خداحافط", "خداحافظ"):
-        return True
-    return False
+YES = intent_mod.YES
+NO = intent_mod.NO
 
 
 def open_app(name: str):
@@ -338,17 +292,7 @@ def _expand_pronouns(text: str) -> str:
 
 
 def _ordinal_index(text: str) -> int | None:
-    t = text.strip()
-    mapping = {
-        "اولی": 1, "اولین": 1, "یکی": 1,
-        "دومی": 2, "دومین": 2,
-        "سومی": 3, "سومین": 3,
-        "چهارمی": 4, "پنجمی": 5,
-    }
-    for word, idx in mapping.items():
-        if word in t:
-            return idx
-    return None
+    return intent_mod.ordinal_index(text)
 
 
 def _resolve_path_from_args(name: str = "", index: int = 0) -> Path | None:
@@ -388,28 +332,38 @@ def _resolve_path_from_args(name: str = "", index: int = 0) -> Path | None:
     return None
 
 
-def think(text: str, use_tools: bool = True):
+def think(text: str, use_tools: bool = True, retries: int = 2):
+    """Call the tools/chat model with light retries (Ollama flakiness)."""
     messages = [
         {"role": "system", "content": SYSTEM + "\n" + _focus_context()},
         *MEM.history()[-8:],
         {"role": "user", "content": _expand_pronouns(text)},
     ]
     kwargs = {
-        "model": MODEL if use_tools else CHAT_MODEL,
+        "model": MODEL if use_tools else _chat_model_ready(),
         "messages": messages,
         "think": False,
         "keep_alive": "60m",
         "options": {
             "temperature": 0 if use_tools else 0.6,
-            # Tool turns should be short (name + args), not essays
             "num_predict": 96 if use_tools else 120,
             "num_ctx": 4096,
         },
     }
     if use_tools:
         kwargs["tools"] = TOOLS
-    r = ollama.chat(**kwargs)
-    return r.message
+    last_err = None
+    for attempt in range(max(1, retries)):
+        try:
+            r = ollama.chat(**kwargs)
+            return r.message
+        except Exception as e:
+            last_err = e
+            logging = __import__("logging")
+            logging.warning("ollama think failed (%s/%s): %s", attempt + 1, retries, e)
+    if last_err:
+        raise last_err
+    return type("M", (), {"content": "", "tool_calls": None})()
 
 
 def warm_brain():
@@ -433,18 +387,6 @@ def clamp(n):
 def _wants_full_answer(prompt: str) -> bool:
     t = prompt or ""
     return any(w in t for w in ("کامل", "مفصل", "جزئیات", "همه", "تمامی", "توضیح بده", "توضیحش بده"))
-
-
-def _is_capability_question(text: str) -> bool:
-    t = (text or "").strip()
-    ask = any(w in t for w in (
-        "قابلیت", "چی بلدی", "چه کار", "کارهایی", "کارایی", "دستور",
-        "چیکار", "چی کار", "میتونی", "می‌تونی", "بلدی",
-    ))
-    want_list = any(w in t for w in (
-        "بگو", "توضیح", "ببین", "چیه", "کامل", "تمامی", "لیست", "چی هست",
-    ))
-    return ask and want_list
 
 
 def _chat_system_for(prompt: str) -> str:
@@ -529,22 +471,6 @@ def _chat_about(prompt: str, on_sentence=None) -> str:
         },
     )
     return _iter_stream_sentences(stream, on_sentence=on_sentence)
-
-
-def _looks_like_chat(text: str) -> bool:
-    t = text.strip().lower()
-    if _is_capability_question(t):
-        return True
-    if any(m in t for m in _CHAT_MARKERS):
-        actionish = ("باز کن", "ببند", "بساز", "پرینت", "جستجو", "صدا رو", "روشنایی")
-        if any(a in t for a in actionish):
-            return False
-        return True
-    if _wants_full_answer(t) and not any(
-        a in t for a in ("باز کن", "ببند", "بساز", "پرینت", "فایل")
-    ):
-        return True
-    return False
 
 
 def _emit_capabilities(on_sentence=None) -> str:
@@ -762,44 +688,75 @@ def run_tool(call, *, confirmed: bool = False):
     return None
 
 
-def _is_yes(t: str) -> bool:
-    t = t.strip().lower()
-    if t in YES:
-        return True
-    return any(p in t for p in ("بله", "آره", "باشه", "حتما", "انجام بده", "yes", "ok", "okay"))
+def _run_focus_hit(it: Intent) -> str:
+    class _Call:
+        pass
+
+    c = _Call()
+    if it.wants_print:
+        c.function = type("F", (), {
+            "name": "print_file_tool",
+            "arguments": {"index": it.ordinal, "copies": 1},
+        })()
+    else:
+        c.function = type("F", (), {
+            "name": "open_file_tool",
+            "arguments": {"index": it.ordinal},
+        })()
+    return run_tool(c) or "انجام نشد."
 
 
-def _is_no(t: str) -> bool:
-    t = t.strip().lower()
-    if t in NO:
-        return True
-    return any(p in t for p in ("نه", "نخیر", "لغو", "بیخیال", "نکن", "no"))
+def _run_tools_llm(raw: str, emit) -> str:
+    """LLM tool path with ack + fallback to deterministic actions / chat."""
+    from actions import handle
 
+    emit("چشم.")
+    try:
+        msg = think(raw, use_tools=True)
+    except Exception:
+        MEM.note_tool_failure()
+        fast = handle(raw)
+        if fast:
+            emit(fast)
+            return fast
+        reply = "الان به مغز وصل نشدم. دوباره بگو."
+        emit(reply)
+        return reply
 
-def _handle_confirmation(text: str) -> str | None:
-    if not MEM.pending:
-        return None
-    if _is_yes(text):
-        pending = MEM.pending
-        MEM.clear_pending()
+    if getattr(msg, "tool_calls", None):
+        results = []
+        for call in msg.tool_calls:
+            out = run_tool(call) or "انجام نشد."
+            results.append(out)
+            if out == "انجام نشد.":
+                MEM.note_tool_failure()
+            else:
+                MEM.note_tool_ok()
+            if MEM.pending:
+                break
+        reply = " ".join(results)
+        emit(reply)
+        return reply
 
-        class _Call:
-            pass
+    content = (getattr(msg, "content", None) or "").strip()
+    if content:
+        emit(content)
+        return content
 
-        c = _Call()
-        c.function = type("F", (), {"name": pending.tool_name, "arguments": pending.args})()
-        return run_tool(c, confirmed=True)
-    if _is_no(text):
-        MEM.clear_pending()
-        return "لغو شد."
-    return f"منتظرم: {MEM.pending.summary}. بگو بله یا نه."
+    # Model returned nothing useful → keyword actions, then chat
+    fast = handle(raw)
+    if fast:
+        emit(fast)
+        return fast
+    return _chat_about(raw, on_sentence=emit) or "متوجه نشدم."
 
 
 def process(text: str, on_sentence=None):
     """
-    Brain entry: memory, confirmation, multi-tool plans, Persian chat.
+    Brain entry: intent router → fast path / tools / Persian chat.
     on_sentence(str): called as each spoken sentence becomes ready (live TTS).
     """
+    from actions import handle
     from audio.tts import stop_speaking
 
     raw = (text or "").strip()
@@ -810,90 +767,94 @@ def process(text: str, on_sentence=None):
         if s and on_sentence:
             on_sentence(s)
 
-    if wants_quit(raw):
+    hits = (MEM.focus.extra or {}).get("hits") or []
+    it = classify(raw, has_pending=bool(MEM.pending), has_hits=bool(hits))
+
+    if it.kind == "quit":
         MEM.add_user(raw)
         MEM.add_assistant("خداحافظ")
+        MEM.note_turn("quit", "router")
         return QUIT_TOKEN
 
-    # Hard stop / barge-in phrase even outside TTS
-    if any(w in raw for w in ("بس کن", "ساکت شو", "قطع کن", "دیگه حرف نزن")):
+    if it.kind == "stop":
         stop_speaking()
         reply = "باشه، ساکت شدم."
-        _emit(reply)
-        return reply
-
-    confirmed = _handle_confirmation(raw)
-    if confirmed is not None:
         MEM.add_user(raw)
-        MEM.add_assistant(confirmed)
-        _emit(confirmed)
-        return confirmed
-
-    # Fast path: «اولی رو باز کن» / «دومی رو پرینت بگیر» using last Everything hits
-    ord_idx = _ordinal_index(raw)
-    hits = (MEM.focus.extra or {}).get("hits") or []
-    if ord_idx and hits and ord_idx <= len(hits):
-        MEM.add_user(raw)
-        if any(w in raw for w in ("پرینت", "چاپ")):
-            copies = 1
-            class _Call:
-                pass
-            c = _Call()
-            c.function = type("F", (), {
-                "name": "print_file_tool",
-                "arguments": {"index": ord_idx, "copies": copies},
-            })()
-            reply = run_tool(c) or "انجام نشد."
-        else:
-            class _Call:
-                pass
-            c = _Call()
-            c.function = type("F", (), {
-                "name": "open_file_tool",
-                "arguments": {"index": ord_idx},
-            })()
-            reply = run_tool(c) or "انجام نشد."
         MEM.add_assistant(reply)
+        MEM.note_turn("stop", "router")
         _emit(reply)
         return reply
+
+    if it.kind == "confirm_yes" and MEM.pending:
+        pending = MEM.pending
+        MEM.clear_pending()
+        class _Call:
+            pass
+        c = _Call()
+        c.function = type("F", (), {"name": pending.tool_name, "arguments": pending.args})()
+        reply = run_tool(c, confirmed=True) or "انجام نشد."
+        MEM.add_user(raw)
+        MEM.add_assistant(reply)
+        MEM.note_turn("confirm_yes", "confirm")
+        _emit(reply)
+        return reply
+
+    if it.kind == "confirm_no" and MEM.pending:
+        MEM.clear_pending()
+        reply = "لغو شد."
+        MEM.add_user(raw)
+        MEM.add_assistant(reply)
+        MEM.note_turn("confirm_no", "confirm")
+        _emit(reply)
+        return reply
+
+    if it.kind == "confirm_wait" and MEM.pending:
+        reply = f"منتظرم: {MEM.pending.summary}. بگو بله یا نه."
+        MEM.add_user(raw)
+        MEM.add_assistant(reply)
+        MEM.note_turn("confirm_wait", "confirm")
+        _emit(reply)
+        return reply
+
+    if it.kind == "focus" and it.ordinal:
+        MEM.add_user(raw)
+        reply = _run_focus_hit(it)
+        MEM.add_assistant(reply)
+        MEM.note_turn("focus", "deterministic")
+        _emit(reply)
+        return reply
+
+    # New clear action cancels a stale confirmation prompt
+    if it.kind == "action" and MEM.pending:
+        MEM.clear_pending()
 
     MEM.add_user(raw)
 
-    # «چه کار می‌تونی بکنی» — instant canned answer (no 30s Ollama+tools wait)
-    if _is_capability_question(raw):
+    if it.kind == "capability":
         content = _emit_capabilities(on_sentence=on_sentence)
         MEM.add_assistant(content)
+        MEM.note_turn("capability", "canned")
         return content
 
-    # Social / hangout path — stream sentences for live speech
-    if _looks_like_chat(raw):
+    if it.kind == "chat":
         content = _chat_about(raw, on_sentence=on_sentence)
         MEM.add_assistant(content or "")
+        MEM.note_turn("chat", "chat")
         return content or None
 
-    # Acknowledge immediately while the (slow) tool model runs
-    _emit("چشم.")
+    # ACTION / UNKNOWN — try fast keyword engine before expensive tool LLM
+    if it.confidence >= 0.8 or it.kind == "action":
+        fast = handle(raw)
+        if fast:
+            MEM.add_assistant(fast)
+            MEM.note_turn(it.kind, "deterministic")
+            _emit(fast)
+            return fast
 
-    msg = think(raw, use_tools=True)
-
-    if msg.tool_calls:
-        results = []
-        for call in msg.tool_calls:
-            results.append(run_tool(call) or "انجام نشد.")
-            if MEM.pending:
-                break
-        reply = " ".join(results)
-        MEM.add_assistant(reply)
-        _emit(reply)
-        return reply
-
-    content = (msg.content or "").strip()
-    if not content:
-        content = _chat_about(raw, on_sentence=on_sentence)
-    else:
-        _emit(content)
-    MEM.add_assistant(content or "")
-    return content or None
+    reply = _run_tools_llm(raw, _emit)
+    MEM.add_assistant(reply)
+    MEM.note_turn(it.kind, "tools")
+    return reply
 
 
 if __name__ == "__main__":
