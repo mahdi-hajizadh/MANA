@@ -1,46 +1,58 @@
-# Mana v0.2.0 — Always-On Persian Voice Assistant (Windows)
+# Mana v0.3.0 — Always-On Persian Voice Assistant (Windows)
 
 Tray voice assistant: wake word → Whisper → Ollama tools → Windows actions → spoken reply.
 
-**Release:** [v0.2.0 on GitHub](https://github.com/mahdi-hajizadh/MANA/releases/tag/v0.2.0)
+**Release:** [v0.3.0 on GitHub](https://github.com/mahdi-hajizadh/MANA/releases/tag/v0.3.0)
 
 ```
-Hey Jarvis → record → STT → brain/tools → TTS
+Hey Jarvis → session (keep talking) → STT → brain/tools → TTS
+«خاموش شو» / «بستش» → quit Mana
 ```
 
 ## Install
-1. Install **Python 3.11+**, **Ollama** (`ollama pull qwen3:8b`), and optionally **Everything**.
-2. Clone or download this release.
-3. Edit `config.json` (Whisper model path, voices, models).
-4. Setup:
+1. Install **Python 3.11+**, **Ollama**, and optionally **Everything**.
+2. Pull models:
+   ```bash
+   ollama pull partai/dorna-llama3:8b-instruct-q4_0
+   ollama pull qwen3:8b
+   ```
+3. Clone or download this release.
+4. Edit `config.json` (Whisper model path, voices, models).
+5. Setup:
    ```bash
    python -m venv .venv
    .venv\Scripts\pip install -r requirements.txt
    .venv\Scripts\python main.py
    ```
-5. Auto-start at login:
+6. Optional soft overlay:
+   ```powershell
+   .\build_overlay.ps1
+   ```
+7. Auto-start at login:
    ```bash
    .venv\Scripts\python main.py --install-startup
    ```
 
-Say **Hey Jarvis**, then a Persian command. Keep **Everything** running if you want full-disk file search.
+Say **Hey Jarvis** once, then keep giving Persian commands until you say **خاموش شو**. Keep **Everything** running for full-disk file search.
 
-## Features (v0.2.0)
+## Features (v0.3.0)
 | Area | What you get |
 |------|----------------|
-| Brain | Memory, focus pronouns, multi-tool, print/close confirm, Persian chat |
-| Voice | Sentence TTS, barge-in, tray always-listen |
+| Session | One wake → continuous commands; quit phrases close the app |
+| Brain | Dorna Persian chat + qwen3 tools, memory/focus, confirm print/close |
+| Voice | Batched streaming TTS, warm-up, faster Whisper |
+| UI | Liquid-glass WPF overlay after wake |
 | Files | Create / open / print + Everything search |
 | System | Apps, volume, brightness, screenshot, web, clipboard, timers, media, windows |
 
 ## Config
 See `config.json`: `ollama_model`, `chat_model`, Whisper path/device, `tts_voice`, wake settings.
 
-## Roadmap (after this release)
-1. Siri-like overlay UI when woken  
-2. Custom wake word **Hey Mana**  
-3. Offline TTS (Piper)  
-4. Screen OCR / UI click  
+## Roadmap
+1. Custom wake word **Hey Mana**
+2. Offline TTS (Piper)
+3. Packaged installer
+4. Screen OCR / UI click
 
 Details: `ROADMAP.md` · history: `CHANGELOG.md`
 
