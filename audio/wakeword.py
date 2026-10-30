@@ -26,12 +26,9 @@ _PHRASE_LIST = get(
     "wake_phrases",
     [
         "hey mana",
-        "هی مانا",
-        "هیمانا",
         "hey manna",
-        "مانا جان",
-        "یا مانا",
-        "گوش کن مانا",
+        "hey man a",
+        "he mana",
     ],
 )
 
@@ -67,16 +64,15 @@ def _normalize_heard(text: str) -> str:
 
 
 def _matches_phrase(text: str) -> bool:
+    """Match English «hey mana» (and common Whisper mishears)."""
     compact = _normalize_heard(text)
     if not compact:
         return False
     for p in _PHRASE_NORM:
         if p and p in compact:
             return True
-    # Loose: contains mana / مانا as whole wake after هی/hey
-    if "مانا" in compact and any(x in compact for x in ("هی", "hey", "یا", "گوشکن")):
-        return True
-    if compact in ("مانا", "mana"):
+    # Loose English patterns Whisper often produces
+    if "mana" in compact and any(x in compact for x in ("hey", "hay", "he", "a")):
         return True
     return False
 

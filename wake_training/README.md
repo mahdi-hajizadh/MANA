@@ -2,8 +2,8 @@
 
 Mana already wakes on:
 
-1. openWakeWord `hey_jarvis` (built-in)
-2. Spoken phrases: **هی مانا** / **Hey Mana** (Whisper phrase spotter)
+1. Spoken English phrase: **Hey Mana** (Whisper phrase spotter — primary)
+2. openWakeWord `hey_jarvis` (built-in fallback)
 
 ## Next step — real trained ONNX (higher accuracy, lower CPU)
 
@@ -14,7 +14,7 @@ wsl --install -d Ubuntu
 # reboot if asked, then open Ubuntu once to finish setup
 ```
 
-Then collect ~50–100 clips of you saying «هی مانا» / «Hey Mana» (1–2s each, 16 kHz mono wav) into:
+Then collect ~50–100 clips of you saying **Hey Mana** (1–2s each, 16 kHz mono wav) into:
 
 `wake_training/positive/`
 
