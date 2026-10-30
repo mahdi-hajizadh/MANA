@@ -32,7 +32,9 @@ CHAT_MODEL = get("chat_model", MODEL)
 SYSTEM = (
     "You are Mana (مانا), a friendly Persian companion AND Windows voice assistant. "
     "The user speaks Persian. Keep EVERY spoken reply short: 1–2 sentences max. "
-    "If greeting or small talk, DO NOT call tools — answer warmly, briefly. No English, no emoji. "
+    "If greeting or small talk, DO NOT call tools — answer warmly, briefly. "
+    "Always reply in spoken Persian only (no English words, no Latin letters, no emoji). "
+    "Prefer colloquial forms: می‌خوام، اینو، بازش کن — easy for text-to-speech. "
     "If they ask what you can do, name 4–5 abilities in one short sentence, then invite a command. "
     "If they ask for a computer action, use tools. You may call multiple tools in one turn. "
     "After tools, reply with one short Persian status line only. "
@@ -424,8 +426,8 @@ def run_tool(call, *, confirmed: bool = False):
             spoken, app_id = found
             launch(app_id)
             MEM.set_focus("app", spoken)
-            return f"OK, opened {spoken}"
-        return "I could not find that app"
+            return f"چشم، {spoken} باز شد."
+        return "آن برنامه را پیدا نکردم."
 
     if name == "close_app_tool":
         target = args.get("name", "")
@@ -434,39 +436,39 @@ def run_tool(call, *, confirmed: bool = False):
             procs = [target.replace(" ", "") + ".exe"]
         if close_app(procs):
             MEM.set_focus("app", target)
-            return f"OK, closed {target}"
-        return f"{target} is not running"
+            return f"چشم، {target} بسته شد."
+        return f"{target} باز نیست."
 
     if name == "set_volume_tool":
         p = clamp(args.get("level", 0))
         set_volume(p)
         MEM.set_focus("volume", str(p))
-        return f"OK, volume set to {p}"
+        return f"صدا روی {p} درصد تنظیم شد."
 
     if name == "change_volume":
         p = clamp(get_volume() + int(args.get("delta", 0)))
         set_volume(p)
         MEM.set_focus("volume", str(p))
-        return f"OK, volume set to {p}"
+        return f"صدا روی {p} درصد تنظیم شد."
 
     if name == "set_brightness_tool":
         p = clamp(args.get("level", 0))
         try:
             set_brightness(p)
             MEM.set_focus("brightness", str(p))
-            return f"OK, brightness set to {p}"
+            return f"روشنایی روی {p} درصد تنظیم شد."
         except Exception:
-            return "Brightness is not adjustable on this display"
+            return "روشنایی این صفحه قابل تنظیم نیست."
 
     if name == "take_screenshot_tool":
         take_screenshot()
-        return "OK, screenshot taken"
+        return "اسکرین‌شات گرفته شد."
 
     if name == "open_website":
         site = args.get("site", "")
         google(site, lucky=True)
         MEM.set_focus("website", site)
-        return f"OK, opening site {site}"
+        return f"سایت {site} باز می‌شود."
 
     if name == "create_file_tool":
         try:
@@ -478,7 +480,8 @@ def run_tool(call, *, confirmed: bool = False):
                 file_type=args.get("file_type", "") or args.get("name", "") or "",
             )
             MEM.set_focus("file", path)
-            return f"چشم، ساختم: {path}"
+            from pathlib import Path as _P
+            return f"چشم، فایل {_P(path).name} ساخته شد."
         except Exception as e:
             return f"ساخته نشد: {e}"
 
@@ -530,29 +533,29 @@ def run_tool(call, *, confirmed: bool = False):
         try:
             path = open_folder(args.get("folder", "desktop") or "desktop")
             MEM.set_focus("folder", path)
-            return f"OK, opened folder {path}"
+            return "پوشه باز شد."
         except Exception as e:
-            return f"Could not open folder: {e}"
+            return f"پوشه باز نشد: {e}"
 
     if name == "clipboard_summarize":
         clip = get_clipboard_text()
         if not clip.strip():
-            return "Clipboard is empty"
+            return "کلیپ‌بورد خالی است."
         return _chat_about("این متن کلیپ‌بورد را خلاصه کن:\n" + clip[:6000])
 
     if name == "clipboard_translate":
         clip = get_clipboard_text()
         if not clip.strip():
-            return "Clipboard is empty"
+            return "کلیپ‌بورد خالی است."
         return _chat_about(
             "اگر متن فارسی است به انگلیسی، وگرنه به فارسی روان ترجمه کن. فقط ترجمه را بده:\n"
             + clip[:6000]
         )
 
     if name == "read_active_window":
-        title = get_active_window_title() or "(unknown)"
+        title = get_active_window_title() or "نامشخص"
         MEM.set_focus("window", title)
-        return f"Active window: {title}"
+        return f"پنجره فعال: {title}"
 
     if name == "set_timer_tool":
         mins = float(args.get("minutes", 0) or 0)
@@ -570,27 +573,27 @@ def run_tool(call, *, confirmed: bool = False):
         action = (args.get("action") or "").lower()
         if action in ("play_pause", "play", "pause", "toggle"):
             media_play_pause()
-            return "OK, play/pause"
+            return "پخش یا توقف انجام شد."
         if action in ("next",):
             media_next()
-            return "OK, next track"
+            return "آهنگ بعدی."
         if action in ("previous", "prev"):
             media_prev()
-            return "OK, previous track"
-        return "Unknown media action"
+            return "آهنگ قبلی."
+        return "دستور پخش را نفهمیدم."
 
     if name == "window_control":
         action = (args.get("action") or "").lower()
         if action == "minimize":
             minimize_active()
-            return "OK, minimized"
+            return "پنجره کوچک شد."
         if action == "maximize":
             maximize_active()
-            return "OK, maximized"
+            return "پنجره بزرگ شد."
         if action == "restore":
             restore_active()
-            return "OK, restored"
-        return "Unknown window action"
+            return "پنجره برگردانده شد."
+        return "دستور پنجره را نفهمیدم."
 
     return None
 
@@ -624,8 +627,8 @@ def _handle_confirmation(text: str) -> str | None:
         return run_tool(c, confirmed=True)
     if _is_no(text):
         MEM.clear_pending()
-        return "Cancelled."
-    return f"Still waiting: {MEM.pending.summary}. Say yes or no."
+        return "لغو شد."
+    return f"منتظرم: {MEM.pending.summary}. بگو بله یا نه."
 
 
 def process(text: str):
@@ -667,7 +670,7 @@ def process(text: str):
                 "name": "print_file_tool",
                 "arguments": {"index": ord_idx, "copies": copies},
             })()
-            reply = run_tool(c) or "Failed"
+            reply = run_tool(c) or "انجام نشد."
         else:
             class _Call:
                 pass
@@ -676,7 +679,7 @@ def process(text: str):
                 "name": "open_file_tool",
                 "arguments": {"index": ord_idx},
             })()
-            reply = run_tool(c) or "Failed"
+            reply = run_tool(c) or "انجام نشد."
         MEM.add_assistant(reply)
         return reply
 
@@ -693,7 +696,7 @@ def process(text: str):
     if msg.tool_calls:
         results = []
         for call in msg.tool_calls:
-            results.append(run_tool(call) or "Failed")
+            results.append(run_tool(call) or "انجام نشد.")
             if MEM.pending:
                 break
         reply = " ".join(results)

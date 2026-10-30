@@ -182,7 +182,7 @@ def handle(text):
             stop_speaking()
         except Exception:
             pass
-        return "OK, stopped."
+        return "باشه، ساکت شدم."
 
     # Timers (keyword fallback)
     if "تایمر" in t or "یادآور" in t or "آلارم" in t:
@@ -205,18 +205,18 @@ def handle(text):
         from windows_ctx import media_next, media_play_pause, media_prev
         if "بعدی" in t:
             media_next()
-            return "OK, next track"
+            return "آهنگ بعدی."
         if "قبلی" in t:
             media_prev()
-            return "OK, previous track"
+            return "آهنگ قبلی."
         media_play_pause()
-        return "OK, play/pause"
+        return "پخش یا توقف انجام شد."
 
     if "کلیپ بورد" in t or "کلیپبورد" in t or "کلیپ‌بورد" in t:
         from windows_ctx import get_clipboard_text
         clip = get_clipboard_text()
         if not clip.strip():
-            return "Clipboard is empty"
+            return "کلیپ‌بورد خالی است."
         if "خلاصه" in t:
             from brain import _chat_about
             return _chat_about("این متن را خلاصه کن:\n" + clip[:6000])
@@ -250,17 +250,18 @@ def handle(text):
         folder = _detect_folder(t)
         ftype = detect_file_type(t)
         path = create_file(name, folder=folder, open_after=True, file_type=ftype or t)
-        return f"چشم، ساختم: {path}"
+        from pathlib import Path as _P
+        return f"چشم، فایل {_P(path).name} ساخته شد."
 
     if print_intent:
         name = extract_filename_from_persian(t)
         if not name:
-            return "Tell me which file to print"
+            return "بگو کدام فایل را پرینت کنم."
         found = find_file(name)
         if not found:
-            return f"I could not find file {name}"
+            return f"فایل {name} را پیدا نکردم."
         print_file(found)
-        return f"OK, sent {found.name} to the printer"
+        return f"چشم، {found.name} به پرینتر فرستاده شد."
 
     if open_file_intent:
         name = extract_filename_from_persian(t)
@@ -268,18 +269,18 @@ def handle(text):
             found = find_file(name)
             if found:
                 open_path(found)
-                return f"OK, opened {found.name}"
-            return f"I could not find file {name}"
+                return f"چشم، {found.name} باز شد."
+            return f"فایل {name} را پیدا نکردم."
 
     if any(w in t for w in ["پوشه", "فولدر"]) and any(w in words for w in OPEN_WORDS):
         folder = _detect_folder(t)
-        path = open_folder(folder)
-        return f"OK, opened folder {path}"
+        open_folder(folder)
+        return "پوشه باز شد."
 
     if "صدا" in t:
         if any(w in t for w in ["بی صدا", "میوت", "قطع"]):
             press_key(VK_VOLUME_MUTE)
-            return "OK, muted"
+            return "صدا قطع شد."
 
         n = extract_number(t)
         more = any(w in t for w in ["زیاد", "بلند", "بیشتر"])
@@ -289,12 +290,12 @@ def handle(text):
             step = n if n is not None else 10
             new = max(0, min(100, get_volume() + (step if more else -step)))
             set_volume(new)
-            return f"OK, volume set to {round(new)}"
+            return f"صدا روی {round(new)} درصد تنظیم شد."
 
         if n is not None:
             p = max(0, min(100, n))
             set_volume(p)
-            return f"OK, volume set to {p}"
+            return f"صدا روی {p} درصد تنظیم شد."
 
     if "روشنایی" in t or "نور" in t:
         n = extract_number(t)
@@ -306,48 +307,48 @@ def handle(text):
                 step = n if n is not None else 10
                 new = max(0, min(100, get_brightness() + (step if more else -step)))
                 set_brightness(new)
-                return f"OK, brightness set to {round(new)}"
+                return f"روشنایی روی {round(new)} درصد تنظیم شد."
 
             if n is not None:
                 p = max(0, min(100, n))
                 set_brightness(p)
-                return f"OK, brightness set to {p}"
+                return f"روشنایی روی {p} درصد تنظیم شد."
         except Exception:
-            return "Brightness is not adjustable on this display"
+            return "روشنایی این صفحه قابل تنظیم نیست."
 
     if "اسکرین" in t or "عکس از صفحه" in t:
         take_screenshot()
-        return "OK, screenshot taken"
+        return "اسکرین‌شات گرفته شد."
 
     if "سایت" in words:
         query = extract_query(t)
         if query:
             google(query, lucky=True)
-            return f"OK, opening site {query}"
+            return f"سایت {query} باز می‌شود."
 
     if "جستجو" in words or "سرچ" in words:
         query = extract_query(t)
         if query:
             google(query, lucky=False)
-            return f"OK, searching Google for {query}"
+            return f"در گوگل برای {query} جستجو می‌کنم."
 
     if any(w in words for w in CLOSE_WORDS):
         for names, procs in CLOSE_APPS:
             if any(n in t for n in names):
                 label = _english_label(names)
                 if close_app(procs):
-                    return f"OK, closed {label}"
-                return f"{label} is not running"
+                    return f"چشم، {label} بسته شد."
+                return f"{label} باز نیست."
 
     if any(w in words for w in OPEN_WORDS):
         found = find_app(t)
         if found:
             spoken, app_id = found
             launch(app_id)
-            return f"OK, opened {spoken}"
+            return f"چشم، {spoken} باز شد."
         for names, url in OPEN_SHORTCUTS:
             if any(n in t for n in names):
                 open_target(url)
-                return f"OK, opened {_english_label(names)}"
+                return f"چشم، {_english_label(names)} باز شد."
 
     return None

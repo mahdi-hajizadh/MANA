@@ -188,7 +188,7 @@ def _run_utterance(stream, read_frame, wakeword, record_sentence, transcribe,
         reply = None
     if not reply:
         reply = handle(text)
-    reply = reply or "I don't know that command yet"
+    reply = reply or "این دستور را هنوز بلد نیستم."
     say(f"Action: {reply}")
 
     if reply == QUIT_TOKEN:

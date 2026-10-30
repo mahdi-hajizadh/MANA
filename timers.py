@@ -27,10 +27,10 @@ def _speak_later(message: str):
         pass
 
 
-def set_timer(seconds: float, message: str = "Timer finished", label: str = "") -> str:
+def set_timer(seconds: float, message: str = "زمان‌سنج تمام شد", label: str = "") -> str:
     seconds = max(1.0, float(seconds))
     label = label or f"{int(seconds)}s"
-    message = message or "Timer finished"
+    message = message or "زمان‌سنج تمام شد"
 
     t = ManaTimer(label=label, fire_at=time.time() + seconds, message=message)
 
@@ -51,15 +51,15 @@ def set_timer(seconds: float, message: str = "Timer finished", label: str = "") 
     t.thread.start()
     mins = seconds / 60
     if mins >= 1:
-        return f"OK, timer set for {mins:.1f} minutes"
-    return f"OK, timer set for {int(seconds)} seconds"
+        return f"تایمر برای {mins:.1f} دقیقه تنظیم شد."
+    return f"تایمر برای {int(seconds)} ثانیه تنظیم شد."
 
 
 def cancel_timers() -> str:
     with _lock:
         if not _timers:
-            return "No active timers"
+            return "تایمر فعالی نیست."
         for t in list(_timers):
             t.cancelled = True
         _timers.clear()
-    return "OK, cancelled timers"
+    return "تایمرها لغو شدند."
