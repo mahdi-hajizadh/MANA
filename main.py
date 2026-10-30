@@ -124,33 +124,11 @@ def quit_app(icon, item):
 
 
 def _start_barge_in_watcher():
-    """While TTS plays, loud mic input or wake word stops speech (best-effort)."""
-
-    def watch():
-        import numpy as np
-        import sounddevice as sd
-
-        from audio.recorder import FRAME, SR
-        from audio.tts import is_speaking, stop_speaking
-
-        # Give speakers a moment so TTS bleed doesn't instantly cancel
-        time.sleep(0.6)
-        try:
-            with sd.InputStream(samplerate=SR, channels=1, dtype="int16",
-                                blocksize=FRAME) as stream:
-                while is_speaking() and not stop.is_set():
-                    frame, _ = stream.read(FRAME)
-                    mono = frame[:, 0].astype(np.float32)
-                    rms = float(np.sqrt(np.mean(mono * mono)))
-                    # High threshold to reduce speaker feedback false triggers
-                    if rms > 2500:
-                        say("Barge-in: stopping speech")
-                        stop_speaking()
-                        break
-        except Exception:
-            logging.exception("Barge-in watcher failed")
-
-    threading.Thread(target=watch, daemon=True).start()
+    """
+    Disabled for now: speaker→mic feedback was cutting replies after «سلام».
+    User can still say «بس کن» on the next wake to stop (handled in brain).
+    """
+    return
 
 
 def handle_one_command(stream, read_frame, wakeword, record_sentence, transcribe,

@@ -17,9 +17,19 @@ pygame.mixer.init()
 _stop = threading.Event()
 _playing = False
 
+# Emoji / symbols edge-tts often mishandles or skips awkwardly
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F300-\U0001F9FF"
+    "\U00002700-\U000027BF"
+    "\U00002600-\U000026FF"
+    "]+",
+    flags=re.UNICODE,
+)
+
 
 def stop_speaking():
-    """Barge-in / cancel current TTS."""
+    """Stop current TTS (e.g. user said بس کن)."""
     _stop.set()
     try:
         pygame.mixer.music.stop()
@@ -31,20 +41,25 @@ def is_speaking() -> bool:
     return _playing
 
 
+def _clean_for_speech(text: str) -> str:
+    text = _EMOJI_RE.sub("", str(text))
+    text = text.replace("😊", "").replace("✅", "").replace("⚠️", "")
+    return " ".join(text.split()).strip()
+
+
 def _split_sentences(text: str) -> list[str]:
-    text = " ".join(str(text).split())
+    """Split long answers; keep short chat replies as one piece so they play fully."""
+    text = _clean_for_speech(text)
     if not text:
         return []
+    # Short social replies: one breath, full sentence
+    if len(text) <= 220:
+        return [text]
     parts = re.split(r"(?<=[.!?…؟!])\s+", text)
     out = []
     for p in parts:
         p = p.strip()
-        if not p:
-            continue
-        # Further split very long chunks on commas for snappier playback
-        if len(p) > 160:
-            out.extend(s.strip() for s in re.split(r"(?<=[,،;])\s+", p) if s.strip())
-        else:
+        if p:
             out.append(p)
     return out or [text]
 
@@ -68,9 +83,10 @@ def _play_file(path: str):
 
 
 def speak(text, on_start=None):
-    """Synthesize and play sentence-by-sentence. Call stop_speaking() to barge in."""
+    """Synthesize and play. Short replies are spoken in one go."""
     global _playing
-    if not text or not str(text).strip():
+    text = _clean_for_speech(text)
+    if not text:
         return
     _stop.clear()
     _playing = True

@@ -30,18 +30,24 @@ MODEL = get("ollama_model", "qwen3:8b")
 CHAT_MODEL = get("chat_model", MODEL)
 
 SYSTEM = (
-    "You are Mana, a Windows voice assistant. The user speaks Persian. "
-    "Use tools for computer actions. You may call multiple tools in one turn for multi-step requests. "
-    "Resolve pronouns using Recent focus (e.g. «بازش کن», «همونو پرینت بگیر», «اولی رو باز کن»). "
-    "For finding documents on disk use find_file (Everything). "
-    "When creating files: set name ONLY from the spoken title (e.g. مهدی), never «فایل»/«ورد»/«اکسل»; "
-    "if no title, leave name empty. ورد/وورد→file_type=docx, اکسل→xlsx; دکستاپ/دکستاب→folder=desktop. "
-    "Map spoken types for search: ورد→docx, اکسل→xlsx, پی دی اف→pdf, پاورپوینت→pptx via extension. "
-    "If find_file returns several matches, ask the user which number; do not print/open until one is chosen "
-    "(or use open_file/print_file with index 1..n after they pick). "
-    "print_file always needs confirmation. Convert Persian numbers to digits. "
-    "For casual chat with no tool, reply briefly in clear Persian. "
+    "You are Mana (مانا), a friendly Persian companion AND Windows voice assistant. "
+    "The user speaks Persian. You can both chat socially and control the PC with tools. "
+    "If the user is greeting or making small talk (سلام، چطوری، حرف بزن، احوالپرسی), "
+    "DO NOT call tools — answer warmly in natural Persian, 2 to 4 short sentences, "
+    "like a kind friend. No English, no emoji. "
+    "If they ask for a computer action, use tools. You may call multiple tools in one turn. "
+    "Resolve pronouns using Recent focus («بازش کن», «همونو پرینت بگیر», «اولی»). "
+    "find_file uses Everything. Creating files: name = spoken title only; "
+    "ورد/وورد→file_type=docx, اکسل→xlsx; دکستاپ/دکستاب→folder=desktop. "
+    "print_file needs confirmation. Convert Persian numbers to digits. "
     "Never invent that you completed an action without calling a tool."
+)
+
+# Greetings / hangout — route to chat model without tools
+_CHAT_MARKERS = (
+    "سلام", "درود", "چطوری", "چطوره", "خوبی", "خوبید", "احوال", "حالت",
+    "چه خبر", "صبح بخیر", "شب بخیر", "ممنون", "مرسی", "عاشقتم", "دوست دارم",
+    "حرف بزن", "گپ بزن", "صحبت", "کی هستی", "اسمت چیه", "معارفه",
 )
 
 SENSITIVE = {"close_app_tool", "print_file_tool", "delete_file_tool"}
@@ -329,13 +335,32 @@ def _chat_about(prompt: str) -> str:
     r = ollama.chat(
         model=CHAT_MODEL,
         messages=[
-            {"role": "system", "content": "Reply briefly in clear Persian."},
+            {
+                "role": "system",
+                "content": (
+                    "تو مانا هستی؛ دوست صمیمی و دستیار کاربر. "
+                    "فقط فارسی روان جواب بده، ۲ تا ۴ جملهٔ کوتاه و گرم. "
+                    "ایموجی نگذار. مثل ربات خشک حرف نزن."
+                ),
+            },
+            *MEM.history()[-6:],
             {"role": "user", "content": prompt},
         ],
         think=False,
-        options={"temperature": 0.5},
+        options={"temperature": 0.7},
     )
     return (r.message.content or "").strip()
+
+
+def _looks_like_chat(text: str) -> bool:
+    t = text.strip().lower()
+    if any(m in t for m in _CHAT_MARKERS):
+        # Still an action if mixed with commands
+        actionish = ("باز کن", "ببند", "بساز", "پرینت", "جستجو", "صدا", "روشنایی")
+        if any(a in t for a in actionish):
+            return False
+        return True
+    return False
 
 
 def run_tool(call, *, confirmed: bool = False):
@@ -625,13 +650,19 @@ def process(text: str):
         return reply
 
     MEM.add_user(raw)
+
+    # Social / hangout path — no tools, warmer chat model
+    if _looks_like_chat(raw):
+        content = _chat_about(raw)
+        MEM.add_assistant(content or "")
+        return content or None
+
     msg = think(raw, use_tools=True)
 
     if msg.tool_calls:
         results = []
         for call in msg.tool_calls:
             results.append(run_tool(call) or "Failed")
-            # If we just asked for confirmation, stop the plan
             if MEM.pending:
                 break
         reply = " ".join(results)
@@ -640,7 +671,6 @@ def process(text: str):
 
     content = (msg.content or "").strip()
     if not content:
-        # Retry as pure Persian chat without tools
         content = _chat_about(raw)
     MEM.add_assistant(content or "")
     return content or None
