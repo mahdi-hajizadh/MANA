@@ -82,6 +82,9 @@ def take_screenshot():
 
 
 def normalize(text):
+    from asr_fix import fix_asr
+
+    text = fix_asr(text)
     # Normalize Arabic letter forms to Persian
     text = text.replace("ي", "ی").replace("ك", "ک")
     text = text.replace("\u200c", " ")

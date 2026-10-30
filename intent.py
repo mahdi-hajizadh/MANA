@@ -81,7 +81,10 @@ class Intent:
 
 
 def normalize(text: str) -> str:
-    t = (text or "").strip().lower()
+    from asr_fix import fix_asr
+
+    t = fix_asr(text or "")
+    t = t.strip().lower()
     return t.strip("۔.!?؟،, ").strip()
 
 

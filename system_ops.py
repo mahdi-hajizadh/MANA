@@ -5,15 +5,11 @@ from __future__ import annotations
 import ctypes
 import json
 import subprocess
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime
 
-# Persian weekday / month names
-_WEEKDAYS = (
-    "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه", "یکشنبه",
-)
-# datetime: Mon=0 … Sun=6 → map to Persian starting Saturday? Use simple ISO weekday
 _WEEKDAYS_PY = (
     "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه", "یکشنبه",
 )
@@ -21,6 +17,10 @@ _MONTHS = (
     "", "ژانویه", "فوریه", "مارس", "آوریل", "مه", "ژوئن",
     "ژوئیه", "اوت", "سپتامبر", "اکتبر", "نوامبر", "دسامبر",
 )
+
+KEYEVENTF_KEYUP = 0x0002
+VK_LWIN = 0x5B
+VK_L = 0x4C
 
 
 def _fa_digits(s: str) -> str:
@@ -32,8 +32,8 @@ def speakable_now() -> str:
     wd = _WEEKDAYS_PY[now.weekday()]
     h, m = now.hour, now.minute
     date = f"{_fa_digits(now.day)} {_MONTHS[now.month]} {_fa_digits(now.year)}"
-    time = f"{_fa_digits(h)} و {_fa_digits(m)} دقیقه"
-    return f"الان {wd}، {date}، ساعت {time} است."
+    time_s = f"{_fa_digits(h)} و {_fa_digits(m)} دقیقه"
+    return f"الان {wd}، {date}، ساعت {time_s} است."
 
 
 def speakable_time() -> str:
@@ -69,30 +69,51 @@ def speakable_battery() -> str:
     return f"شارژ باتری حدود {_fa_digits(pct)} درصد است {plug}."
 
 
+def _press_win_l():
+    """Simulate Win+L — most reliable lock from a tray Python app."""
+    user32 = ctypes.windll.user32
+    user32.keybd_event(VK_LWIN, 0, 0, 0)
+    time.sleep(0.05)
+    user32.keybd_event(VK_L, 0, 0, 0)
+    time.sleep(0.05)
+    user32.keybd_event(VK_L, 0, KEYEVENTF_KEYUP, 0)
+    time.sleep(0.05)
+    user32.keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0)
+
+
 def lock_workstation() -> str:
     """
-    Lock the interactive session.
-    Direct LockWorkStation() from some Python hosts silently fails;
-    rundll32 is the reliable path on Windows.
+    Lock the interactive Windows session.
+    Tries Win+L, then rundll32, then LockWorkStation API.
     """
+    errors = []
+    try:
+        _press_win_l()
+        return "صفحه قفل شد."
+    except Exception as e:
+        errors.append(f"win+l:{e}")
+
     try:
         subprocess.Popen(
             ["rundll32.exe", "user32.dll,LockWorkStation"],
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         return "صفحه قفل شد."
-    except Exception:
-        try:
-            if ctypes.windll.user32.LockWorkStation():
-                return "صفحه قفل شد."
-        except Exception:
-            pass
-        return "نتونستم صفحه را قفل کنم."
+    except Exception as e:
+        errors.append(f"rundll32:{e}")
+
+    try:
+        if ctypes.windll.user32.LockWorkStation():
+            return "صفحه قفل شد."
+        errors.append("LockWorkStation returned 0")
+    except Exception as e:
+        errors.append(f"api:{e}")
+
+    return "نتونستم صفحه را قفل کنم."
 
 
 def open_settings(page: str = "") -> str:
     """Open Windows Settings. page examples: system, bluetooth, display, network."""
-    uri = "ms-settings:"
     key = (page or "").strip().lower()
     map_pages = {
         "": "ms-settings:",
@@ -115,7 +136,6 @@ def open_settings(page: str = "") -> str:
 
 
 def sleep_pc() -> str:
-    # Sleep — requires privilege; often works without confirm on user session
     ctypes.windll.powrprof.SetSuspendState(0, 1, 0)
     return "دارم سیستم را می‌خوابانم."
 
@@ -130,7 +150,6 @@ def shutdown_pc(restart: bool = False) -> str:
 
 
 def empty_recycle_bin() -> str:
-    # SHERB_NOCONFIRMATION = 0x1, SHERB_NOPROGRESSUI = 0x2, SHERB_NOSOUND = 0x4
     flags = 0x1 | 0x2 | 0x4
     hr = ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, flags)
     if hr == 0:
@@ -139,36 +158,29 @@ def empty_recycle_bin() -> str:
 
 
 def type_into_foreground(text: str) -> str:
-    """Type Unicode text into the focused window (clipboard paste method)."""
+    """Type / paste Unicode text into the focused window."""
     text = (text or "").strip()
     if not text:
         return "متنی برای نوشتن نگفتی."
-    # Use clipboard + Ctrl+V — most reliable for Persian
-    import time
     from windows_ctx import set_clipboard_text
 
     set_clipboard_text(text)
     time.sleep(0.15)
     user32 = ctypes.windll.user32
     VK_CONTROL, VK_V = 0x11, 0x56
-    KEYUP = 0x0002
     user32.keybd_event(VK_CONTROL, 0, 0, 0)
     user32.keybd_event(VK_V, 0, 0, 0)
-    user32.keybd_event(VK_V, 0, KEYUP, 0)
-    user32.keybd_event(VK_CONTROL, 0, KEYUP, 0)
+    user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
+    user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
     return "متن را در پنجره فعال نوشتم."
 
 
 def web_lookup(query: str, max_chars: int = 700) -> str:
-    """
-    Quick factual lookup via DuckDuckGo Instant Answer + Wikipedia FA fallback.
-    Returns plain Persian-friendly text (may be English snippet — caller can rephrase).
-    """
+    """DuckDuckGo Instant Answer + Wikipedia FA fallback."""
     q = (query or "").strip()
     if not q:
         return "چی را جستجو کنم؟"
 
-    # 1) DuckDuckGo instant answer
     try:
         url = "https://api.duckduckgo.com/?" + urllib.parse.urlencode({
             "q": q,
@@ -192,7 +204,6 @@ def web_lookup(query: str, max_chars: int = 700) -> str:
     except Exception:
         pass
 
-    # 2) Wikipedia Persian opensearch + summary
     try:
         search_url = "https://fa.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
             "action": "opensearch",
@@ -217,7 +228,6 @@ def web_lookup(query: str, max_chars: int = 700) -> str:
     except Exception:
         pass
 
-    # 3) Last resort: open a Google search for the user
     try:
         g = "https://www.google.com/search?" + urllib.parse.urlencode({"q": q})
         subprocess.Popen(

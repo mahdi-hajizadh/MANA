@@ -1,13 +1,10 @@
 """
-Wake detection: openWakeWord model (default hey_jarvis) OR spoken phrases
-like «هی مانا» / «Hey Mana» via a short Whisper check on speech bursts.
-
-A fully trained openWakeWord «Hey Mana» ONNX can be set later with
-config wake_model pointing at the .onnx path.
+Wake detection: openWakeWord (hey_jarvis) OR English «Hey Mana» via Whisper-EN.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import time
@@ -19,35 +16,29 @@ from openwakeword.model import Model
 
 from config import get
 
-THRESHOLD = float(get("wake_threshold", 0.5))
+THRESHOLD = float(get("wake_threshold", 0.45))
 _WAKE_NAME = get("wake_model", "hey_jarvis")
 _PHRASE_WAKE = bool(get("wake_phrase_enabled", True))
 _PHRASE_LIST = get(
     "wake_phrases",
-    [
-        "hey mana",
-        "hey manna",
-        "hey man a",
-        "he mana",
-    ],
+    ["hey mana", "hey manna", "hey man a", "he mana", "hay mana"],
 )
 
 _model = None
 _vad = VAD()
-_speech_buf: deque[np.ndarray] = deque(maxlen=28)  # ~2.2s @ 80ms
+_speech_buf: deque[np.ndarray] = deque(maxlen=30)  # ~2.4s
 _speech_frames = 0
 _busy = False
 _phrase_hit = False
 _last_phrase_check = 0.0
 _cooldown_until = 0.0
 
-_PHRASE_NORM = [re.sub(r"\s+", "", p.lower().replace("‌", "")) for p in _PHRASE_LIST]
+_PHRASE_NORM = [re.sub(r"\s+", "", p.lower()) for p in _PHRASE_LIST]
 
 
 def _get_model():
     global _model
     if _model is None:
-        # Built-in id (hey_jarvis) or path to a custom .onnx
         _model = Model(wakeword_models=[_WAKE_NAME], inference_framework="onnx")
     return _model
 
@@ -58,21 +49,21 @@ def _rms(frame: np.ndarray) -> float:
 
 
 def _normalize_heard(text: str) -> str:
-    t = (text or "").lower().replace("ي", "ی").replace("ك", "ک").replace("‌", "")
+    t = (text or "").lower()
+    t = t.replace("manna", "mana").replace("man a", "mana")
     t = re.sub(r"[^\w\s]", " ", t)
     return re.sub(r"\s+", "", t)
 
 
 def _matches_phrase(text: str) -> bool:
-    """Match English «hey mana» (and common Whisper mishears)."""
     compact = _normalize_heard(text)
     if not compact:
         return False
     for p in _PHRASE_NORM:
         if p and p in compact:
             return True
-    # Loose English patterns Whisper often produces
-    if "mana" in compact and any(x in compact for x in ("hey", "hay", "he", "a")):
+    # «mana» with hey/hay/hi nearby
+    if "mana" in compact and any(x in compact for x in ("hey", "hay", "hi", "he", "a")):
         return True
     return False
 
@@ -80,24 +71,22 @@ def _matches_phrase(text: str) -> bool:
 def _check_phrases_worker(audio: np.ndarray):
     global _busy, _phrase_hit, _cooldown_until
     try:
-        from audio.stt import transcribe
+        from audio.stt import transcribe_wake_english
 
-        text = transcribe(audio)
+        text = transcribe_wake_english(audio)
+        logging.info("Wake-phrase heard: %s", text)
+        print(f"Wake-check: {text}")
         if _matches_phrase(text):
             _phrase_hit = True
-            _cooldown_until = time.monotonic() + 2.5
+            _cooldown_until = time.monotonic() + 2.0
+            print("Wake-phrase: Hey Mana matched")
     except Exception:
-        pass
+        logging.exception("Wake phrase check failed")
     finally:
         _busy = False
 
 
 def detect(frame) -> bool:
-    """
-    True when a wake is detected.
-    openWakeWord scores every frame; phrase path runs Whisper only after
-    a short burst of speech (so «هی مانا» works without a custom ONNX yet).
-    """
     global _speech_frames, _busy, _phrase_hit, _last_phrase_check
 
     now = time.monotonic()
@@ -112,23 +101,23 @@ def detect(frame) -> bool:
     if not _PHRASE_WAKE or now < _cooldown_until:
         return False
 
-    _speech_buf.append(frame.copy())
+    _speech_buf.append(np.array(frame, copy=True))
     try:
-        speech = _vad.predict(frame, frame_size=640) > 0.5
+        speech = _vad.predict(frame, frame_size=640) > 0.45
     except Exception:
-        speech = _rms(frame) > 500
+        speech = _rms(frame) > 400
 
     if speech:
         _speech_frames += 1
     else:
-        _speech_frames = max(0, _speech_frames - 2)
+        _speech_frames = max(0, _speech_frames - 1)
 
-    # ~0.7s of speech + enough buffer, at most one check / 1.2s
+    # ~0.55s speech, check more often
     if (
-        _speech_frames >= 9
-        and len(_speech_buf) >= 16
+        _speech_frames >= 7
+        and len(_speech_buf) >= 14
         and not _busy
-        and (now - _last_phrase_check) >= 1.2
+        and (now - _last_phrase_check) >= 0.9
     ):
         _last_phrase_check = now
         _busy = True

@@ -38,6 +38,8 @@ def warm_up():
 
 
 def transcribe(audio):
+    from asr_fix import fix_asr
+
     audio = audio.astype(np.float32) / 32768.0
     # beam_size=1 is much faster; still accurate enough for short voice commands
     segments, _ = _get_model().transcribe(
@@ -48,6 +50,23 @@ def transcribe(audio):
         vad_filter=True,
         condition_on_previous_text=False,
         without_timestamps=True,
-        initial_prompt=PROMPT,
+        initial_prompt=PROMPT + " صفحه رو قفل کن. خاموش شو. بسته شو. Hey Mana.",
+    )
+    text = " ".join(s.text.strip() for s in segments).strip()
+    return fix_asr(text)
+
+
+def transcribe_wake_english(audio) -> str:
+    """English-biased STT for spotting «Hey Mana» (Persian prompt would garble it)."""
+    audio = audio.astype(np.float32) / 32768.0
+    segments, _ = _get_model().transcribe(
+        audio,
+        language="en",
+        beam_size=1,
+        best_of=1,
+        vad_filter=False,
+        condition_on_previous_text=False,
+        without_timestamps=True,
+        initial_prompt="Hey Mana. Hey Mana. Hey Jarvis.",
     )
     return " ".join(s.text.strip() for s in segments).strip()

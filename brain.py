@@ -887,7 +887,9 @@ def process(text: str, on_sentence=None):
     from actions import handle
     from audio.tts import stop_speaking
 
-    raw = (text or "").strip()
+    from asr_fix import fix_asr
+
+    raw = fix_asr((text or "").strip())
     if not raw:
         return None
 
