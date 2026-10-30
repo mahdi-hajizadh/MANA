@@ -1,7 +1,9 @@
 # Mana roadmap
 
-**In progress:** Siri-like overlay UI (`ui/overlay.py`) — release to GitHub *after* UI feels solid.
+**In progress:** Soft WPF overlay (`overlay_wpf` + Python bridge `ui/overlay.py`) — release after polish.
 **Tagged earlier:** `v0.2.0` docs/tag exist; full Releases publish waits for UI.
+
+Build overlay: `powershell -File build_overlay.ps1` (needs .NET 8+ SDK).
 
 ## Done in current tree
 - [x] Conversation memory + focus for pronouns
