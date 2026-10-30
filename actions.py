@@ -161,6 +161,7 @@ def _detect_folder(t: str) -> str:
     for alias, key in (
         ("دسکتاپ", "desktop"),
         ("دکستاپ", "desktop"),
+        ("دکستاب", "desktop"),
         ("میز کار", "desktop"),
         ("اسناد", "documents"),
         ("داکیومنت", "documents"),
@@ -225,9 +226,12 @@ def handle(text):
 
     # --- Files: create / print / open ---
     print_intent = any(w in t for w in ["پرینت", "چاپ"])
-    create_intent = any(w in t for w in ["بساز", "بسازید", "ایجاد", "درست کن", "بسازش"]) and (
+    create_intent = any(
+        w in t for w in ["بساز", "بسازید", "ایجاد", "درست کن", "بسازش", "بزار", "بذار", "بگذار"]
+    ) and (
         "فایل" in t
         or "ورد" in t
+        or "وورد" in t
         or "اکسل" in t
         or "پی دی اف" in t
         or "پاورپوینت" in t
@@ -243,9 +247,6 @@ def handle(text):
     if create_intent:
         from files import detect_file_type
         name = extract_filename_from_persian(t) or ""
-        # Don't treat type words as the file name
-        if name.lower() in {"ورد", "word", "اکسل", "فایل", "سند", "پی", "دی", "اف"}:
-            name = ""
         folder = _detect_folder(t)
         ftype = detect_file_type(t)
         path = create_file(name, folder=folder, open_after=True, file_type=ftype or t)

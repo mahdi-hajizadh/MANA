@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import datetime
 import os
 import re
@@ -11,20 +12,11 @@ from xml.sax.saxutils import escape
 
 HOME = Path.home()
 
-KNOWN_FOLDERS = {
-    "desktop": HOME / "Desktop",
-    "documents": HOME / "Documents",
-    "downloads": HOME / "Downloads",
-    "pictures": HOME / "Pictures",
-    "music": HOME / "Music",
-    "videos": HOME / "Videos",
-    "mana": HOME / "Documents" / "Mana",
-}
-
 # Spoken Persian/English → folder key
 FOLDER_ALIASES = {
     "دسکتاپ": "desktop",
-    "دکستاپ": "desktop",  # common Whisper misspelling
+    "دکستاپ": "desktop",
+    "دکستاب": "desktop",  # Whisper often drops the پ
     "میز کار": "desktop",
     "صفحه": "desktop",
     "desktop": "desktop",
@@ -41,8 +33,9 @@ FOLDER_ALIASES = {
     "videos": "videos",
 }
 
-# Spoken type → real extension (Word = .docx, not .txt)
+# Spoken type → real extension
 FILE_TYPE_EXT = {
+    "وورد": ".docx",  # Whisper double-و
     "ورد": ".docx",
     "word": ".docx",
     "docx": ".docx",
@@ -61,26 +54,58 @@ FILE_TYPE_EXT = {
     "text": ".txt",
 }
 
-SEARCH_ROOTS = [
-    KNOWN_FOLDERS["desktop"],
-    KNOWN_FOLDERS["documents"],
-    KNOWN_FOLDERS["downloads"],
-    KNOWN_FOLDERS["mana"],
-    KNOWN_FOLDERS["pictures"],
-]
+# Words that must never become the file name
+NAME_NOISE = {
+    "فایل", "سند", "یه", "یک", "رو", "را", "روی", "تو", "توی", "به", "با",
+    "صفحه", "دسکتاپ", "دکستاپ", "دکستاب", "اسناد", "دانلود",
+    "بساز", "بسازید", "بسازش", "بزار", "بذار", "بگذار", "کن", "کنید",
+    "اسمش", "نامش", "اسم", "نام", "لطفا", "برای", "من", "جدید",
+    "ورد", "وورد", "word", "اکسل", "excel", "پی", "دی", "اف", "pdf",
+    "پاورپوینت", "متن", "txt", "docx", "xlsx",
+}
+
+
+def _known_folder(csidl: int) -> Path | None:
+    """Resolve real Desktop/Documents (OneDrive-aware) via Windows shell."""
+    buf = ctypes.create_unicode_buffer(260)
+    # SHGetFolderPathW
+    if ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, buf) == 0:
+        p = Path(buf.value)
+        if p.exists():
+            return p
+    return None
+
+
+def _folder_map() -> dict[str, Path]:
+    # CSIDL_DESKTOP=0, PERSONAL(Documents)=5, MYPICTURES=39; Downloads via env
+    desktop = _known_folder(0) or (HOME / "Desktop")
+    documents = _known_folder(5) or (HOME / "Documents")
+    pictures = _known_folder(39) or (HOME / "Pictures")
+    downloads = Path(os.environ.get("USERPROFILE", str(HOME))) / "Downloads"
+    if not downloads.exists():
+        downloads = HOME / "Downloads"
+    return {
+        "desktop": desktop,
+        "documents": documents,
+        "downloads": downloads,
+        "pictures": pictures,
+        "music": HOME / "Music",
+        "videos": HOME / "Videos",
+        "mana": documents / "Mana",
+    }
 
 
 def _safe_name(name: str) -> str:
     name = (name or "").strip().strip('"').strip("'")
     name = name.replace("\\", "_").replace("/", "_")
     name = re.sub(r'[<>:"|?*]', "_", name)
-    return name.strip(" .") or "untitled"
+    return name.strip(" .")
 
 
 def resolve_folder(folder: str | None = None) -> Path:
     key = (folder or "desktop").strip().lower()
     key = FOLDER_ALIASES.get(key, key)
-    path = KNOWN_FOLDERS.get(key, KNOWN_FOLDERS["desktop"])
+    path = _folder_map().get(key, _folder_map()["desktop"])
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -90,21 +115,36 @@ def _under_home(path: Path) -> bool:
         path.resolve().relative_to(HOME.resolve())
         return True
     except ValueError:
-        return False
+        # OneDrive Desktop can sit outside HOME string-wise on some setups
+        try:
+            desk = resolve_folder("desktop").resolve()
+            path.resolve().relative_to(desk.parent)
+            return True
+        except Exception:
+            return False
 
 
 def detect_file_type(text: str) -> str:
     """Return extension like '.docx' from Persian/English type words, else ''."""
     t = (text or "").lower()
-    # Longer keys first (پی دی اف before تک‌کلمه)
     for key in sorted(FILE_TYPE_EXT, key=len, reverse=True):
         if key in t:
             return FILE_TYPE_EXT[key]
     return ""
 
 
+def clean_create_name(name: str) -> str:
+    """Keep only the real title; drop «فایل وورد» / type words."""
+    name = _safe_name(name)
+    if not name:
+        return ""
+    # If extension present, keep stem for cleaning then re-add later
+    stem = Path(name).stem if Path(name).suffix else name
+    parts = [p for p in re.split(r"[\s_]+", stem) if p and p.lower() not in NAME_NOISE]
+    return " ".join(parts).strip()
+
+
 def _write_minimal_docx(path: Path, content: str = "") -> None:
-    """Write a real .docx Word can open (no extra packages)."""
     body = escape(content or "")
     document_xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
@@ -132,25 +172,57 @@ def _write_minimal_docx(path: Path, content: str = "") -> None:
         z.writestr("word/document.xml", document_xml)
 
 
+def _write_minimal_xlsx(path: Path) -> None:
+    """Minimal spreadsheet Excel can open."""
+    content_types = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>
+"""
+    rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>
+"""
+    workbook = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+ xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+</workbook>
+"""
+    wb_rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>
+"""
+    sheet = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData/>
+</worksheet>
+"""
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", content_types)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("xl/workbook.xml", workbook)
+        z.writestr("xl/_rels/workbook.xml.rels", wb_rels)
+        z.writestr("xl/worksheets/sheet1.xml", sheet)
+
+
 def create_file(name: str, content: str = "", folder: str = "desktop",
                 open_after: bool = True, file_type: str = "") -> str:
-    """
-    Create a file. file_type can be 'ورد' / 'docx' / '.docx' etc.
-    Defaults to .txt only when no type is given.
-    """
-    name = _safe_name(name) if name else ""
-    if not name or name.lower() in {"untitled", "file", "فایل", "سند", "ورد", "word"}:
+    """Create a file with the right Office type and folder."""
+    name = clean_create_name(name)
+    if not name:
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         name = f"Mana_{stamp}"
 
-    ext = Path(name).suffix.lower()
     wanted = detect_file_type(file_type) or detect_file_type(name)
+    ext = Path(name).suffix.lower()
     if wanted:
-        # Strip mistaken .txt if user asked for Word
-        if ext and ext != wanted:
-            name = str(Path(name).with_suffix(wanted))
-        elif not ext:
-            name = name + wanted
+        name = str(Path(name).with_suffix(wanted)) if ext else name + wanted
         ext = Path(name).suffix.lower()
     elif not ext:
         name += ".txt"
@@ -162,8 +234,9 @@ def create_file(name: str, content: str = "", folder: str = "desktop",
 
     if ext == ".docx":
         _write_minimal_docx(dest, content or "")
-    elif ext in {".xlsx", ".pptx", ".pdf"}:
-        # Placeholder empty file; real Office formats need dedicated libs later
+    elif ext == ".xlsx":
+        _write_minimal_xlsx(dest)
+    elif ext in {".pptx", ".pdf"}:
         dest.write_bytes(b"")
     else:
         dest.write_text(content or "", encoding="utf-8")
@@ -177,11 +250,6 @@ def open_path(path: str | Path) -> str:
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(str(path))
-    if not _under_home(path) and not path.resolve().as_posix().startswith("//"):
-        # Allow opening found user files; block odd system paths outside home
-        if path.drive and not str(path).lower().startswith(str(HOME).lower()):
-            # still allow common user files we resolved
-            pass
     os.startfile(str(path))  # type: ignore[attr-defined]
     return str(path)
 
@@ -191,29 +259,28 @@ def print_file(path: str | Path, copies: int = 1) -> str:
     if not path.exists():
         raise FileNotFoundError(str(path))
     copies = max(1, min(10, int(copies or 1)))
-    # Windows shell verb "print" sends to the default printer
     for _ in range(copies):
         os.startfile(str(path), "print")  # type: ignore[attr-defined]
     return str(path)
 
 
 def find_file(name: str, folder: str | None = None) -> Path | None:
-    """Find a file by name (with or without extension) under known folders."""
     name = _safe_name(name)
     needle = name.lower()
-    roots = [resolve_folder(folder)] if folder else list(SEARCH_ROOTS)
+    roots = [resolve_folder(folder)] if folder else list(_folder_map().values())
 
-    # Exact / suffix match in each root (non-recursive first)
     for root in roots:
         if not root.exists():
             continue
-        for p in root.iterdir():
-            if not p.is_file():
-                continue
-            if p.name.lower() == needle or p.stem.lower() == Path(needle).stem.lower():
-                return p
+        try:
+            for p in root.iterdir():
+                if p.is_file() and (
+                    p.name.lower() == needle or p.stem.lower() == Path(needle).stem.lower()
+                ):
+                    return p
+        except PermissionError:
+            continue
 
-    # Recursive shallow search (depth-limited via rglob but stop early)
     for root in roots:
         if not root.exists():
             continue
@@ -236,35 +303,22 @@ def open_folder(folder: str = "desktop") -> str:
     return str(path)
 
 
-def empty_recycle_bin() -> None:
-    # Optional later; keep API surface small for now
-    raise NotImplementedError
-
-
 def extract_filename_from_persian(text: str) -> str | None:
-    """
-    Pull a filename from phrases like:
-    فایل بساز اسمش report
-    یه فایل به اسم test بساز
-    فایل notes رو پرینت کن
-    """
+    """Prefer «اسمش X»; never return type words like وورد/اکسل."""
     t = text.strip()
     patterns = [
-        r"اسمش\s+([^\s]+)",
-        r"به\s+اسم\s+([^\s]+)",
-        r"با\s+اسم\s+([^\s]+)",
-        r"نامش\s+([^\s]+)",
-        r"فایل\s+([^\s]+)\s+رو",
-        r"فایل\s+([^\s]+)\s+را",
-        r"پرینت\s+(?:بگیر\s+)?(?:از\s+)?فایل\s+([^\s]+)",
-        r"فایل\s+([^\s]+)",
+        r"اسمش\s*(?:بزار|بذار|بگذار)?\s*([^\s\.]+)",
+        r"نامش\s*(?:بزار|بذار|بگذار)?\s*([^\s\.]+)",
+        r"به\s+اسم\s+([^\s\.]+)",
+        r"با\s+اسم\s+([^\s\.]+)",
+        r"اسم\s+([^\s\.]+)",
     ]
     for pat in patterns:
         m = re.search(pat, t, re.IGNORECASE)
         if m:
-            name = m.group(1)
-            # Drop trailing command verbs accidentally captured
-            if name in {"بساز", "بسازید", "کن", "کنید", "بگیر", "باز", "پرینت", "چاپ"}:
-                continue
-            return name
+            name = clean_create_name(m.group(1))
+            if name:
+                return name
+
+    # No explicit name → None (caller will auto-name). Do NOT grab «فایل وورد».
     return None
