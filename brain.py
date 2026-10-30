@@ -61,19 +61,22 @@ SENSITIVE = {"close_app_tool", "print_file_tool", "delete_file_tool"}
 # Returned by process() so main can exit Mana for real
 QUIT_TOKEN = "__MANA_QUIT__"
 
-# Close Mana itself (not other apps like Chrome). Includes common Whisper mishears.
-_QUIT_MARKERS = (
-    "خاموش شو", "خاموشش کن", "خاموش بشو", "خاموش شد", "خاموششد", "خاموششو", "خاموشش",
-    "بسته شو", "بستشو", "بستش", "ببندش", "ببندشو", "ببندش کن",
-    "خودت رو ببند", "خودتو ببند", "خودت را ببند",
-    "مانا رو ببند", "برنامه رو ببند", "از برنامه خارج", "خروج از مانا", "خروج",
-    "خداحافظ", "خدا حافظ", "خدانگهدار", "خدا نگهدار", "برو کنار", "تمام",
-)
+# Close Mana itself. Do NOT use short stems like «تمام» — matches «تمامی» and kills sessions.
 _QUIT_EXACT = {
     "بستش", "ببندش", "بستشو", "ببندشو", "بسته شو", "ببند",
-    "خاموش", "خاموش شو", "خاموش شد", "خاموششو", "خاموششد", "خاموشش",
-    "خروج", "خداحافظ", "خدا حافظ", "تمام", "بس",
+    "خاموش", "خاموش شو", "خاموش شد", "خاموششو", "خاموششد", "خاموشش", "خاموش بشو",
+    "خروج", "خداحافظ", "خدا حافظ", "خدانگهدار", "خدا نگهدار",
+    "مانا رو ببند", "برنامه رو ببند", "خودت رو ببند", "خودتو ببند", "خودت را ببند",
+    "از برنامه خارج", "خروج از مانا", "برو کنار",
 }
+# Multi-word / clear phrases only (substring OK because they are specific)
+_QUIT_PHRASES = (
+    "خاموش شو", "خاموشش کن", "خاموش بشو", "خاموش شد",
+    "بسته شو", "ببندش کن",
+    "خودت رو ببند", "خودتو ببند", "خودت را ببند",
+    "مانا رو ببند", "برنامه رو ببند", "از برنامه خارج", "خروج از مانا",
+    "خداحافظ", "خدا حافظ", "خدانگهدار", "خدا نگهدار", "برو کنار",
+)
 
 
 YES = {"بله", "آره", "آری", "بلی", "yes", "y", "ok", "okay", "باشه", "حتما", "انجام بده", "مطمئنم"}
@@ -84,21 +87,21 @@ def wants_quit(text: str) -> bool:
     t = (text or "").strip().lower()
     if not t:
         return False
-    # Strip trailing punctuation Whisper adds
     t = t.strip("۔.!?؟،, ").strip()
     compact = t.replace(" ", "").replace("‌", "")
-    # «کروم رو ببند» is not quitting Mana
+    # Closing another app is not quitting Mana
     if any(a in t for a in ("کروم", "تلگرام", "ورد", "اکسل", "نوت پد", "پنجره", "فایل", "سایت")):
         if "مانا" not in t and "برنامه" not in t and "خودت" not in t:
             return False
-    if t in _QUIT_EXACT or compact in {x.replace(" ", "") for x in _QUIT_EXACT}:
+    # Whole utterance must be a quit command (avoids «تمامی …» false positive)
+    if t in _QUIT_EXACT or compact in {x.replace(" ", "").replace("‌", "") for x in _QUIT_EXACT}:
         return True
-    # STT: «چار بیس» / «خدا حافط» ≈ خداحافظ
-    if "خداحافظ" in t or "خدا حافظ" in t or "خداحاف" in compact or "چاربیس" in compact:
+    # Short session utterances only
+    if len(t) <= 16 and any(p in t for p in _QUIT_PHRASES):
         return True
-    if "خاموش" in t and not any(a in t for a in ("سیستم", "کامپیوتر", "لپتاپ", "ویندوز")):
+    if compact in ("چاربیس", "خداحافط", "خداحافظ"):
         return True
-    return any(m in t for m in _QUIT_MARKERS)
+    return False
 
 
 def open_app(name: str):
