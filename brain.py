@@ -48,12 +48,23 @@ SYSTEM = (
     "Never invent that you completed an action without calling a tool."
 )
 
-# Greetings / hangout — route to chat model without tools
+# Greetings / hangout — route to chat model without tools (never the slow tools path)
 _CHAT_MARKERS = (
     "سلام", "درود", "چطوری", "چطوره", "خوبی", "خوبید", "احوال", "حالت",
     "چه خبر", "صبح بخیر", "شب بخیر", "ممنون", "مرسی", "عاشقتم", "دوست دارم",
     "حرف بزن", "گپ بزن", "صحبت", "کی هستی", "اسمت چیه", "معارفه",
-    "قابلیت", "چی بلدی", "چه کارا", "چه کارهایی", "کمکم کن چی",
+    "قابلیت", "چی بلدی", "چه کارا", "چه کارهایی", "کارهایی که", "کارایی که",
+    "دستور", "کمکم کن چی", "میتونی انجام", "می‌تونی انجام", "چیکارا", "چی کارا",
+)
+
+# Instant spoken answer — no Ollama wait for «چه کار می‌تونی بکنی»
+_CAPABILITIES_FA = (
+    "من مانا هستم. "
+    "می‌تونم برنامه‌ها رو باز یا ببندم. "
+    "صدا و روشنایی صفحه رو تنظیم کنم. "
+    "فایل بسازم، پیدا کنم، باز کنم یا پرینت بگیرم. "
+    "سایت باز کنم، اسکرین‌شات بگیرم، تایمر بذارم، "
+    "و باهات حرف بزنم. بگو چی کار کنم."
 )
 
 SENSITIVE = {"close_app_tool", "print_file_tool", "delete_file_tool"}
@@ -360,22 +371,39 @@ def _resolve_path_from_args(name: str = "", index: int = 0) -> Path | None:
 def think(text: str, use_tools: bool = True):
     messages = [
         {"role": "system", "content": SYSTEM + "\n" + _focus_context()},
-        *MEM.history(),
+        *MEM.history()[-8:],
         {"role": "user", "content": _expand_pronouns(text)},
     ]
     kwargs = {
         "model": MODEL if use_tools else CHAT_MODEL,
         "messages": messages,
         "think": False,
+        "keep_alive": "60m",
         "options": {
             "temperature": 0 if use_tools else 0.6,
-            "num_predict": 180 if use_tools else 120,
+            # Tool turns should be short (name + args), not essays
+            "num_predict": 96 if use_tools else 120,
+            "num_ctx": 4096,
         },
     }
     if use_tools:
         kwargs["tools"] = TOOLS
     r = ollama.chat(**kwargs)
     return r.message
+
+
+def warm_brain():
+    """Keep the chat model loaded so the first reply is not cold-start slow."""
+    try:
+        ollama.chat(
+            model=CHAT_MODEL,
+            messages=[{"role": "user", "content": "سلام"}],
+            think=False,
+            keep_alive="60m",
+            options={"num_predict": 1, "temperature": 0},
+        )
+    except Exception:
+        pass
 
 
 def clamp(n):
@@ -387,24 +415,48 @@ def _wants_full_answer(prompt: str) -> bool:
     return any(w in t for w in ("کامل", "مفصل", "جزئیات", "همه", "تمامی", "توضیح بده", "توضیحش بده"))
 
 
+def _is_capability_question(text: str) -> bool:
+    t = (text or "").strip()
+    ask = any(w in t for w in (
+        "قابلیت", "چی بلدی", "چه کار", "کارهایی", "کارایی", "دستور",
+        "چیکار", "چی کار", "میتونی", "می‌تونی", "بلدی",
+    ))
+    want_list = any(w in t for w in (
+        "بگو", "توضیح", "ببین", "چیه", "کامل", "تمامی", "لیست", "چی هست",
+    ))
+    return ask and want_list
+
+
 def _chat_system_for(prompt: str) -> str:
     if _wants_full_answer(prompt):
         return (
-            "تو مانا هستی؛ دوست و دستیار ویندوز. "
-            "کاربر توضیح کامل خواسته — کامل و شفاف به فارسی روان جواب بده، "
-            "جمله‌های کوتاه پشت‌سرهم (هر جمله جدا). ایموجی و انگلیسی نگذار."
+            "تو مانا هستی؛ دستیار ویندوز. "
+            "جمله‌های خیلی کوتاه فارسی بگو (هر جمله زیر ۱۵ کلمه). "
+            "همان اول با یک جملهٔ کوتاه شروع کن. ایموجی و انگلیسی نگذار."
         )
     return (
-        "تو مانا هستی؛ دوست صمیمی و دستیار کاربر. "
-        "فقط فارسی روان، حداکثر دو جملهٔ کوتاه و گرم. "
-        "ایموجی نگذار. مثل ربات خشک حرف نزن."
+        "تو مانا هستی؛ دوست صمیمی. "
+        "فقط فارسی، حداکثر دو جملهٔ کوتاه. اولین کلمات را سریع بگو. "
+        "ایموجی نگذار."
     )
 
 
 def _iter_stream_sentences(stream, on_sentence=None):
-    """Yield sentences as the model streams; optionally notify for live TTS."""
+    """Stream tokens; flush the FIRST chunk ASAP so TTS can start (~1s, not 30s)."""
     buf = ""
     full = []
+    first_sent = True
+
+    def _emit(sent: str):
+        nonlocal first_sent
+        sent = sent.strip()
+        if not sent:
+            return
+        full.append(sent)
+        if on_sentence:
+            on_sentence(sent)
+        first_sent = False
+
     for chunk in stream:
         msg = getattr(chunk, "message", None)
         piece = (getattr(msg, "content", None) or "") if msg is not None else ""
@@ -415,29 +467,26 @@ def _iter_stream_sentences(stream, on_sentence=None):
         buf += piece
         while True:
             m = re.search(r"[.!?…؟!]\s*", buf)
-            if not m:
-                # Also split on long comma clauses for earlier speech
-                if len(buf) >= 90 and "،" in buf[40:]:
-                    idx = buf.find("،", 40) + 1
-                    sent = buf[:idx].strip()
-                    buf = buf[idx:].lstrip()
-                    if sent:
-                        full.append(sent)
-                        if on_sentence:
-                            on_sentence(sent)
+            if m:
+                _emit(buf[: m.end()])
+                buf = buf[m.end() :]
+                continue
+            # First spoken bit as soon as we have ~28 chars (don't wait for 90)
+            threshold = 28 if first_sent else 55
+            if len(buf) >= threshold:
+                cut_at = None
+                for sep in ("،", "؛", " "):
+                    idx = buf.find(sep, 16 if first_sent else 30)
+                    if idx != -1 and idx + 1 >= (18 if first_sent else 28):
+                        cut_at = idx + (0 if sep == " " else 1)
+                        break
+                if cut_at:
+                    _emit(buf[:cut_at])
+                    buf = buf[cut_at:].lstrip()
                     continue
-                break
-            sent = buf[: m.end()].strip()
-            buf = buf[m.end() :]
-            if sent:
-                full.append(sent)
-                if on_sentence:
-                    on_sentence(sent)
-    tail = buf.strip()
-    if tail:
-        full.append(tail)
-        if on_sentence:
-            on_sentence(tail)
+            break
+    if buf.strip():
+        _emit(buf)
     return " ".join(full).strip()
 
 
@@ -447,25 +496,47 @@ def _chat_about(prompt: str, on_sentence=None) -> str:
         model=CHAT_MODEL,
         messages=[
             {"role": "system", "content": _chat_system_for(prompt)},
-            *MEM.history()[-6:],
+            *MEM.history()[-4:],
             {"role": "user", "content": prompt},
         ],
         think=False,
         stream=True,
-        options={"temperature": 0.7, "num_predict": 420 if long else 120},
+        keep_alive="60m",
+        options={
+            "temperature": 0.6,
+            "num_predict": 280 if long else 80,
+            "num_ctx": 2048,
+        },
     )
     return _iter_stream_sentences(stream, on_sentence=on_sentence)
 
 
 def _looks_like_chat(text: str) -> bool:
     t = text.strip().lower()
+    if _is_capability_question(t):
+        return True
     if any(m in t for m in _CHAT_MARKERS):
-        # Still an action if mixed with commands
-        actionish = ("باز کن", "ببند", "بساز", "پرینت", "جستجو", "صدا", "روشنایی")
+        actionish = ("باز کن", "ببند", "بساز", "پرینت", "جستجو", "صدا رو", "روشنایی")
         if any(a in t for a in actionish):
             return False
         return True
+    if _wants_full_answer(t) and not any(
+        a in t for a in ("باز کن", "ببند", "بساز", "پرینت", "فایل")
+    ):
+        return True
     return False
+
+
+def _emit_capabilities(on_sentence=None) -> str:
+    """Speak capability list immediately in short chunks (no model wait)."""
+    parts = [p.strip() for p in _CAPABILITIES_FA.split(".") if p.strip()]
+    out = []
+    for p in parts:
+        sent = p if p.endswith((".", "!", "؟")) else p + "."
+        out.append(sent)
+        if on_sentence:
+            on_sentence(sent)
+    return " ".join(out)
 
 
 def run_tool(call, *, confirmed: bool = False):
@@ -772,11 +843,20 @@ def process(text: str, on_sentence=None):
 
     MEM.add_user(raw)
 
+    # «چه کار می‌تونی بکنی» — instant canned answer (no 30s Ollama+tools wait)
+    if _is_capability_question(raw):
+        content = _emit_capabilities(on_sentence=on_sentence)
+        MEM.add_assistant(content)
+        return content
+
     # Social / hangout path — stream sentences for live speech
     if _looks_like_chat(raw):
         content = _chat_about(raw, on_sentence=on_sentence)
         MEM.add_assistant(content or "")
         return content or None
+
+    # Acknowledge immediately while the (slow) tool model runs
+    _emit("چشم.")
 
     msg = think(raw, use_tools=True)
 

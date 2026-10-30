@@ -320,14 +320,17 @@ def run_assistant():
     # Import heavy deps before opening the UI, so a missing package fails cleanly
     from actions import handle  # noqa: F401
     from audio.stt import warm_up as warm_stt
-    from brain import process  # noqa: F401
+    from audio.tts import warm_up as warm_tts
+    from brain import process, warm_brain  # noqa: F401
     from ui.overlay import get_overlay
 
     _mutex = _ensure_single_instance()
     _ensure_ollama()
     overlay = get_overlay()
-    # Load Whisper once at start so the first command is not slow
+    # Warm heavy deps so the first reply is not 30s cold
     warm_stt()
+    warm_tts()
+    warm_brain()
     # Do NOT show overlay until the user says Hey Jarvis
 
     icon = pystray.Icon(

@@ -215,6 +215,15 @@ async def _synth(text, path):
     await edge_tts.Communicate(text, VOICE, rate=RATE, pitch=PITCH).save(path)
 
 
+def warm_up():
+    """Prime edge-tts + pygame so the first spoken reply is not cold."""
+    path = os.path.join(tempfile.gettempdir(), "mana_tts_warm.mp3")
+    try:
+        asyncio.run(_synth("آ", path))
+    except Exception:
+        pass
+
+
 def _play_file(path: str):
     pygame.mixer.music.load(path)
     pygame.mixer.music.play()
