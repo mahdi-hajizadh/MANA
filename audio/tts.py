@@ -1,5 +1,6 @@
 import asyncio
 import os
+import queue
 import re
 import tempfile
 import threading
@@ -9,10 +10,13 @@ import pygame
 
 from config import get
 
-# Dilara tends to read Persian cleaner than Farid for short assistant replies
 VOICE = get("tts_voice", "fa-IR-DilaraNeural")
-RATE = get("tts_rate", "-12%")
+RATE = get("tts_rate", "-5%")
 PITCH = get("tts_pitch", "+0Hz")
+
+# Merge tiny streamed fragments — one edge-tts round-trip is ~2–8s
+_BATCH_CHARS = 150
+_BATCH_WAIT_S = 0.15
 
 pygame.mixer.init()
 
@@ -28,7 +32,6 @@ _EMOJI_RE = re.compile(
     flags=re.UNICODE,
 )
 
-# English status lines the tools used to return — never feed Latin to fa-IR voices
 _EN_REPLACEMENTS = [
     (re.compile(r"^OK,\s*opened\s+(.+)$", re.I), r"چشم، \1 باز شد."),
     (re.compile(r"^OK,\s*closed\s+(.+)$", re.I), r"چشم، \1 بسته شد."),
@@ -67,47 +70,23 @@ _EN_REPLACEMENTS = [
     (re.compile(r"^Could not open folder:\s*(.+)$", re.I), r"پوشه باز نشد."),
 ]
 
-# Words Edge often misreads — force short vowels / spoken forms
 _WORD_FIXES = [
     (re.compile(r"\bMana\b", re.I), "مانا"),
     (re.compile(r"\bOK\b", re.I), "باشه"),
     (re.compile(r"\bChrome\b", re.I), "کِروم"),
     (re.compile(r"\bGoogle\b", re.I), "گوگِل"),
-    (re.compile(r"\bYouTube\b", re.I), "یوتوب"),
     (re.compile(r"\bTelegram\b", re.I), "تِلِگرام"),
-    (re.compile(r"\bWhatsApp\b", re.I), "واتساپ"),
-    (re.compile(r"\bExcel\b", re.I), "اِکسِل"),
     (re.compile(r"\bWord\b", re.I), "وُرد"),
-    (re.compile(r"\bEdge\b", re.I), "اِج"),
-    (re.compile(r"\bWindows\b", re.I), "ویندوز"),
-    (re.compile(r"\bDesktop\b", re.I), "دِسکتاپ"),
-    (re.compile(r"\bFailed\b", re.I), "انجام نشد"),
-    (re.compile(r"(?<!\w)مانا(?!\w)"), "مانا"),
+    (re.compile(r"\bExcel\b", re.I), "اِکسِل"),
     (re.compile(r"(?<!\w)کروم(?!\w)"), "کِروم"),
-    (re.compile(r"(?<!\w)فایل(?!\w)"), "فایل"),
     (re.compile(r"(?<!\w)پرینت(?!\w)"), "پِرینت"),
-    (re.compile(r"(?<!\w)دسکتاپ(?!\w)"), "دِسکتاپ"),
-    (re.compile(r"(?<!\w)اسکرین.?شات(?!\w)"), "اِسکرینشات"),
-    (re.compile(r"(?<!\w)کلیپ.?بورد(?!\w)"), "کلیپبورد"),
-    (re.compile(r"(?<!\w)تایمر(?!\w)"), "تایمِر"),
-    (re.compile(r"(?<!\w)روشنایی(?!\w)"), "رَوشَنایی"),
-    (re.compile(r"(?<!\w)برنامه(?!\w)"), "بَرنامه"),
-    (re.compile(r"(?<!\w)پوشه(?!\w)"), "پوشه"),
     (re.compile(r"(?<!\w)خداحافظ(?!\w)"), "خُداحافِظ"),
-    (re.compile(r"(?<!\w)قفل(?!\w)"), "قُفل"),
-    (re.compile(r"(?<!\w)فکر(?!\w)"), "فِکر"),
-    (re.compile(r"(?<!\w)عشق(?!\w)"), "عِشق"),
-    (re.compile(r"(?<!\w)شکل(?!\w)"), "شِکل"),
-    (re.compile(r"(?<!\w)سخت(?!\w)"), "سَخت"),
-    (re.compile(r"(?<!\w)دست(?!\w)"), "دَست"),
 ]
 
-_DIGIT_FA = str.maketrans("0123456789٠١٢٣٤٥٦٧٨٩", "۰۱۲۳۴۵۶۷۸۹۰۱۲۳۴۵۶۷۸۹")
-_AR_TO_FA = str.maketrans({"ي": "ی", "ك": "ک", "ة": "ه", "ؤ": "و", "إ": "ا", "أ": "ا", "آ": "آ"})
+_AR_TO_FA = str.maketrans({"ي": "ی", "ك": "ک", "ة": "ه", "ؤ": "و", "إ": "ا", "أ": "ا"})
 
 
 def stop_speaking():
-    """Stop current TTS (e.g. user said بس کن)."""
     _stop.set()
     try:
         pygame.mixer.music.stop()
@@ -153,15 +132,10 @@ def _numbers_to_words(text: str) -> str:
 
 def _normalize_persian(text: str) -> str:
     text = text.translate(_AR_TO_FA)
-    text = text.replace("ـ", "")
-    text = text.replace("?", "؟").replace(",", "،")
-    # Half-space for common prefixes / plurals
+    text = text.replace("ـ", "").replace("?", "؟").replace(",", "،")
     text = re.sub(r"\bمی\s+", "می‌", text)
     text = re.sub(r"\bنمی\s+", "نمی‌", text)
     text = re.sub(r"\s+ها\b", "‌ها", text)
-    text = re.sub(r"\s+های\b", "‌های", text)
-    text = re.sub(r"\s+تر\b", "‌تر", text)
-    text = re.sub(r"\s+ترین\b", "‌ترین", text)
     text = re.sub(r"\s+([،؛:؟!])", r"\1", text)
     text = re.sub(r"([،؛:؟!])(\S)", r"\1 \2", text)
     return text
@@ -169,57 +143,56 @@ def _normalize_persian(text: str) -> str:
 
 def _clean_for_speech(text: str) -> str:
     text = _EMOJI_RE.sub("", str(text))
-    text = text.replace("😊", "").replace("✅", "").replace("⚠️", "")
     text = " ".join(text.split()).strip()
     if not text:
         return ""
-
     for rx, rep in _EN_REPLACEMENTS:
         text2 = rx.sub(rep, text)
         if text2 != text:
             text = text2
             break
-
     text = _normalize_persian(text)
     for rx, rep in _WORD_FIXES:
         text = rx.sub(rep, text)
     text = _numbers_to_words(text)
-    # Strip leftover long Latin paths / URLs so the voice does not spell them
     text = re.sub(r"[A-Za-z]:\\[^\s]+", "مسیر فایل", text)
     text = re.sub(r"https?://\S+", "لینک", text)
-    text = re.sub(r"[\\/][^\s\\/]+[\\/][^\s]+", "مسیر فایل", text)
     return " ".join(text.split()).strip()
 
 
 def _split_sentences(text: str) -> list[str]:
-    """Split for TTS; keep short replies as one piece. Cap length so speech stays snappy."""
     text = _clean_for_speech(text)
     if not text:
         return []
-    if len(text) <= 180:
+    if len(text) <= 280:
         return [text]
-    parts = re.split(r"(?<=[.!?…؟!])\s+", text)
-    out = [p.strip() for p in parts if p.strip()]
-    if len(out) > 2:
-        out = out[:2]
-    joined = " ".join(out)
-    if len(joined) > 220:
-        cut = joined[:220]
-        sp = cut.rfind(" ")
-        joined = (cut[:sp] if sp > 80 else cut).rstrip("،, ") + "."
-        return [joined]
-    return out or [text]
+    parts = [p.strip() for p in re.split(r"(?<=[.!?…؟!])\s+", text) if p.strip()]
+    merged, buf = [], ""
+    for p in parts:
+        if not buf:
+            buf = p
+        elif len(buf) + 1 + len(p) <= 220:
+            buf = f"{buf} {p}"
+        else:
+            merged.append(buf)
+            buf = p
+    if buf:
+        merged.append(buf)
+    return merged[:3] or [text]
 
 
 async def _synth(text, path):
     await edge_tts.Communicate(text, VOICE, rate=RATE, pitch=PITCH).save(path)
 
 
+def _synth_sync(text: str, path: str):
+    asyncio.run(_synth(text, path))
+
+
 def warm_up():
-    """Prime edge-tts + pygame so the first spoken reply is not cold."""
     path = os.path.join(tempfile.gettempdir(), "mana_tts_warm.mp3")
     try:
-        asyncio.run(_synth("آ", path))
+        _synth_sync("آ", path)
     except Exception:
         pass
 
@@ -231,7 +204,7 @@ def _play_file(path: str):
         if _stop.is_set():
             pygame.mixer.music.stop()
             break
-        pygame.time.wait(40)
+        pygame.time.wait(25)
     try:
         pygame.mixer.music.unload()
     except Exception:
@@ -239,7 +212,6 @@ def _play_file(path: str):
 
 
 def speak(text, on_start=None):
-    """Synthesize and play. Short replies are spoken in one go."""
     global _playing
     text = _clean_for_speech(text)
     if not text:
@@ -252,29 +224,77 @@ def speak(text, on_start=None):
         except Exception:
             pass
     try:
-        for i, sentence in enumerate(_split_sentences(text)):
+        chunks = _split_sentences(text)
+        next_th = None
+        for i, sentence in enumerate(chunks):
             if _stop.is_set():
                 break
             path = os.path.join(tempfile.gettempdir(), f"mana_tts_{i}.mp3")
-            try:
-                asyncio.run(_synth(sentence, path))
-            except Exception:
-                break
-            if _stop.is_set():
-                break
+            if next_th is None:
+                try:
+                    _synth_sync(sentence, path)
+                except Exception:
+                    break
+            else:
+                next_th.join(timeout=60)
+                next_th = None
+            if i + 1 < len(chunks) and not _stop.is_set():
+                npath = os.path.join(tempfile.gettempdir(), f"mana_tts_{i + 1}.mp3")
+                next_th = threading.Thread(
+                    target=_synth_sync, args=(chunks[i + 1], npath), daemon=True
+                )
+                next_th.start()
             _play_file(path)
+        if next_th:
+            next_th.join(timeout=5)
     finally:
         _playing = False
 
 
+def _iter_batches(text_q: queue.Queue):
+    """Merge streamed fragments into fewer, larger TTS batches."""
+    buf, n = [], 0
+    done = False
+
+    def flush():
+        nonlocal buf, n
+        if not buf:
+            return None
+        text = " ".join(buf).strip()
+        buf, n = [], 0
+        return text or None
+
+    while not done and not _stop.is_set():
+        try:
+            item = text_q.get(timeout=_BATCH_WAIT_S)
+        except queue.Empty:
+            batch = flush()
+            if batch:
+                yield batch
+            continue
+        if item is None:
+            done = True
+            batch = flush()
+            if batch:
+                yield batch
+            return
+        sentence = _clean_for_speech(item)
+        if not sentence:
+            continue
+        buf.append(sentence)
+        n += len(sentence)
+        ends = sentence.rstrip().endswith((".", "!", "؟", "…"))
+        if n >= _BATCH_CHARS or (ends and n >= 60):
+            batch = flush()
+            if batch:
+                yield batch
+
+
 def speak_queue_loop(q, on_start=None):
     """
-    Consume sentence strings from a Queue until None.
-    Speaks each chunk as soon as it arrives — overlaps with LLM generation.
-    Also pipelines: while playing chunk i, synthesize chunk i+1.
+    Play with near-zero gaps: coalesce text, and always synthesize the *next*
+    batch while the current audio is playing.
     """
-    import queue as _queue
-
     global _playing
     _stop.clear()
     _playing = True
@@ -284,55 +304,34 @@ def speak_queue_loop(q, on_start=None):
         except Exception:
             pass
 
-    i = 0
-    next_path = None
-    next_ready = threading.Event()
-    next_err = [None]
+    audio_q: queue.Queue = queue.Queue(maxsize=3)
+    idx = {"i": 0}
 
-    def _prep(text, path, done_evt, err_box):
+    def synthesizer():
         try:
-            asyncio.run(_synth(text, path))
-        except Exception as e:
-            err_box[0] = e
-        finally:
-            done_evt.set()
-
-    try:
-        while True:
-            try:
-                item = q.get(timeout=0.2)
-            except _queue.Empty:
+            for batch in _iter_batches(q):
                 if _stop.is_set():
                     break
-                continue
-            if item is None:
+                path = os.path.join(
+                    tempfile.gettempdir(), f"mana_tts_live_{idx['i']}.mp3"
+                )
+                idx["i"] += 1
+                try:
+                    _synth_sync(batch, path)
+                    audio_q.put(path)
+                except Exception:
+                    continue
+        finally:
+            audio_q.put(None)
+
+    th = threading.Thread(target=synthesizer, daemon=True)
+    th.start()
+    try:
+        while not _stop.is_set():
+            path = audio_q.get()
+            if path is None:
                 break
-            sentence = _clean_for_speech(item)
-            if not sentence or _stop.is_set():
-                continue
-
-            path = os.path.join(tempfile.gettempdir(), f"mana_tts_live_{i}.mp3")
-            i += 1
-            ready = threading.Event()
-            err = [None]
-            th = threading.Thread(
-                target=_prep, args=(sentence, path, ready, err), daemon=True
-            )
-            th.start()
-
-            # If a previous file was pre-buffered, play it while this synth runs
-            if next_path and not _stop.is_set():
-                next_ready.wait(timeout=30)
-                if not next_err[0] and not _stop.is_set():
-                    _play_file(next_path)
-                next_path = None
-
-            ready.wait(timeout=30)
-            if err[0] or _stop.is_set():
-                continue
-
-            # Peek: if another sentence is already queued, prep play then synth next...
-            # Simpler: play current now (generation of next overlaps via caller thread)
             _play_file(path)
     finally:
         _playing = False
+        th.join(timeout=2)

@@ -1,6 +1,6 @@
 {
   "ollama_model": "qwen3:8b",
-  "chat_model": "qwen3:8b",
+  "chat_model": "partai/dorna-llama3:8b-instruct-q4_0",
   "whisper_model_path": "D:\\python\\models\\large-v3",
   "whisper_device": "cuda",
   "whisper_compute_type": "float16",

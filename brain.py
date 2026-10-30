@@ -28,7 +28,27 @@ from windows_ctx import (
 )
 
 MODEL = get("ollama_model", "qwen3:8b")
-CHAT_MODEL = get("chat_model", MODEL)
+# Persian-tuned Dorna (HF: PartAI/Dorna-Llama3-8B-Instruct) via Ollama
+CHAT_MODEL = get("chat_model", "partai/dorna-llama3:8b-instruct-q4_0")
+
+
+def _chat_model_ready() -> str:
+    """Prefer Dorna for Persian chat; fall back to tools model if not pulled yet."""
+    want = CHAT_MODEL
+    try:
+        listed = ollama.list()
+        models = listed.get("models") if isinstance(listed, dict) else getattr(listed, "models", None)
+        names = set()
+        for m in models or []:
+            name = m.get("name") if isinstance(m, dict) else getattr(m, "model", None) or getattr(m, "name", None)
+            if name:
+                names.add(name)
+                names.add(name.split(":")[0])
+        if want in names or want.split(":")[0] in names or any(want in n for n in names):
+            return want
+    except Exception:
+        pass
+    return MODEL
 
 SYSTEM = (
     "You are Mana (مانا), a friendly Persian companion AND Windows voice assistant. "
@@ -396,7 +416,7 @@ def warm_brain():
     """Keep the chat model loaded so the first reply is not cold-start slow."""
     try:
         ollama.chat(
-            model=CHAT_MODEL,
+            model=_chat_model_ready(),
             messages=[{"role": "user", "content": "سلام"}],
             think=False,
             keep_alive="60m",
@@ -471,14 +491,14 @@ def _iter_stream_sentences(stream, on_sentence=None):
                 _emit(buf[: m.end()])
                 buf = buf[m.end() :]
                 continue
-            # First spoken bit as soon as we have ~28 chars (don't wait for 90)
-            threshold = 28 if first_sent else 55
+            # Larger chunks → fewer edge-tts round-trips (was 5–10s gap per tiny clause)
+            threshold = 70 if first_sent else 110
             if len(buf) >= threshold:
                 cut_at = None
-                for sep in ("،", "؛", " "):
-                    idx = buf.find(sep, 16 if first_sent else 30)
-                    if idx != -1 and idx + 1 >= (18 if first_sent else 28):
-                        cut_at = idx + (0 if sep == " " else 1)
+                for sep in ("،", "؛", ".", "!", "؟", " "):
+                    idx = buf.find(sep, 40 if first_sent else 55)
+                    if idx != -1 and idx + 1 >= (45 if first_sent else 60):
+                        cut_at = idx + (1 if sep != " " else 0)
                         break
                 if cut_at:
                     _emit(buf[:cut_at])
@@ -493,7 +513,7 @@ def _iter_stream_sentences(stream, on_sentence=None):
 def _chat_about(prompt: str, on_sentence=None) -> str:
     long = _wants_full_answer(prompt)
     stream = ollama.chat(
-        model=CHAT_MODEL,
+        model=_chat_model_ready(),
         messages=[
             {"role": "system", "content": _chat_system_for(prompt)},
             *MEM.history()[-4:],
@@ -528,15 +548,11 @@ def _looks_like_chat(text: str) -> bool:
 
 
 def _emit_capabilities(on_sentence=None) -> str:
-    """Speak capability list immediately in short chunks (no model wait)."""
-    parts = [p.strip() for p in _CAPABILITIES_FA.split(".") if p.strip()]
-    out = []
-    for p in parts:
-        sent = p if p.endswith((".", "!", "؟")) else p + "."
-        out.append(sent)
-        if on_sentence:
-            on_sentence(sent)
-    return " ".join(out)
+    """One continuous utterance — avoids 5–10s gaps between tiny TTS calls."""
+    text = _CAPABILITIES_FA
+    if on_sentence:
+        on_sentence(text)
+    return text
 
 
 def run_tool(call, *, confirmed: bool = False):
