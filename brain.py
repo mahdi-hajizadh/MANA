@@ -34,7 +34,9 @@ SYSTEM = (
     "Use tools for computer actions. You may call multiple tools in one turn for multi-step requests. "
     "Resolve pronouns using Recent focus (e.g. «بازش کن», «همونو پرینت بگیر», «اولی رو باز کن»). "
     "For finding documents on disk use find_file (Everything). "
-    "Map spoken types: ورد→docx, اکسل→xlsx, پی دی اف→pdf, پاورپوینت→pptx via the extension argument. "
+    "When creating files: ورد/Word → file_type=docx (never txt), اکسل→xlsx, پی دی اف→pdf; "
+    "put desktop files in folder=desktop. "
+    "Map spoken types for search: ورد→docx, اکسل→xlsx, پی دی اف→pdf, پاورپوینت→pptx via extension. "
     "If find_file returns several matches, ask the user which number; do not print/open until one is chosen "
     "(or use open_file/print_file with index 1..n after they pick). "
     "print_file always needs confirmation. Convert Persian numbers to digits. "
@@ -106,14 +108,16 @@ def open_website(site: str):
     """
 
 
-def create_file_tool(name: str, content: str = "", folder: str = "desktop"):
+def create_file_tool(name: str = "", content: str = "", folder: str = "desktop",
+                     file_type: str = ""):
     """
-    Create a text file and open it.
+    Create a new file and open it. Use file_type for Office docs.
 
     Args:
-        name: file name
-        content: optional text
+        name: file name without requiring extension (optional; auto name if empty)
+        content: optional initial text
         folder: desktop, documents, or downloads
+        file_type: ورد/word/docx, اکسل/xlsx, پی دی اف/pdf, متن/txt — Word must be docx not txt
     """
 
 
@@ -416,15 +420,16 @@ def run_tool(call, *, confirmed: bool = False):
     if name == "create_file_tool":
         try:
             path = create_file(
-                args.get("name", "untitled"),
+                args.get("name", "") or "",
                 content=args.get("content", "") or "",
                 folder=args.get("folder", "desktop") or "desktop",
                 open_after=True,
+                file_type=args.get("file_type", "") or args.get("name", "") or "",
             )
             MEM.set_focus("file", path)
-            return f"OK, created {path}"
+            return f"چشم، ساختم: {path}"
         except Exception as e:
-            return f"Could not create file: {e}"
+            return f"ساخته نشد: {e}"
 
     if name == "find_file_tool":
         query = args.get("query", "") or args.get("name", "")

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 import re
+import zipfile
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 HOME = Path.home()
 
@@ -21,7 +24,9 @@ KNOWN_FOLDERS = {
 # Spoken Persian/English → folder key
 FOLDER_ALIASES = {
     "دسکتاپ": "desktop",
+    "دکستاپ": "desktop",  # common Whisper misspelling
     "میز کار": "desktop",
+    "صفحه": "desktop",
     "desktop": "desktop",
     "اسناد": "documents",
     "داکیومنت": "documents",
@@ -34,6 +39,26 @@ FOLDER_ALIASES = {
     "music": "music",
     "ویدیو": "videos",
     "videos": "videos",
+}
+
+# Spoken type → real extension (Word = .docx, not .txt)
+FILE_TYPE_EXT = {
+    "ورد": ".docx",
+    "word": ".docx",
+    "docx": ".docx",
+    "doc": ".doc",
+    "اکسل": ".xlsx",
+    "excel": ".xlsx",
+    "xlsx": ".xlsx",
+    "xls": ".xls",
+    "پی دی اف": ".pdf",
+    "پی‌دی‌اف": ".pdf",
+    "pdf": ".pdf",
+    "پاورپوینت": ".pptx",
+    "powerpoint": ".pptx",
+    "متن": ".txt",
+    "txt": ".txt",
+    "text": ".txt",
 }
 
 SEARCH_ROOTS = [
@@ -68,16 +93,81 @@ def _under_home(path: Path) -> bool:
         return False
 
 
+def detect_file_type(text: str) -> str:
+    """Return extension like '.docx' from Persian/English type words, else ''."""
+    t = (text or "").lower()
+    # Longer keys first (پی دی اف before تک‌کلمه)
+    for key in sorted(FILE_TYPE_EXT, key=len, reverse=True):
+        if key in t:
+            return FILE_TYPE_EXT[key]
+    return ""
+
+
+def _write_minimal_docx(path: Path, content: str = "") -> None:
+    """Write a real .docx Word can open (no extra packages)."""
+    body = escape(content or "")
+    document_xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>{body}</w:t></w:r></w:p>
+    <w:sectPr/>
+  </w:body>
+</w:document>
+"""
+    content_types = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>
+"""
+    rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>
+"""
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", content_types)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("word/document.xml", document_xml)
+
+
 def create_file(name: str, content: str = "", folder: str = "desktop",
-                open_after: bool = True) -> str:
-    """Create a text file. Adds .txt if no extension. Returns absolute path."""
-    name = _safe_name(name)
-    if not Path(name).suffix:
+                open_after: bool = True, file_type: str = "") -> str:
+    """
+    Create a file. file_type can be 'ورد' / 'docx' / '.docx' etc.
+    Defaults to .txt only when no type is given.
+    """
+    name = _safe_name(name) if name else ""
+    if not name or name.lower() in {"untitled", "file", "فایل", "سند", "ورد", "word"}:
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        name = f"Mana_{stamp}"
+
+    ext = Path(name).suffix.lower()
+    wanted = detect_file_type(file_type) or detect_file_type(name)
+    if wanted:
+        # Strip mistaken .txt if user asked for Word
+        if ext and ext != wanted:
+            name = str(Path(name).with_suffix(wanted))
+        elif not ext:
+            name = name + wanted
+        ext = Path(name).suffix.lower()
+    elif not ext:
         name += ".txt"
+        ext = ".txt"
+
     dest = resolve_folder(folder) / name
     if not _under_home(dest):
         raise PermissionError("Can only create files inside your user profile")
-    dest.write_text(content or "", encoding="utf-8")
+
+    if ext == ".docx":
+        _write_minimal_docx(dest, content or "")
+    elif ext in {".xlsx", ".pptx", ".pdf"}:
+        # Placeholder empty file; real Office formats need dedicated libs later
+        dest.write_bytes(b"")
+    else:
+        dest.write_text(content or "", encoding="utf-8")
+
     if open_after:
         open_path(dest)
     return str(dest)

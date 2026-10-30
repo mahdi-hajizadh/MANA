@@ -160,6 +160,7 @@ def set_volume(percent):
 def _detect_folder(t: str) -> str:
     for alias, key in (
         ("دسکتاپ", "desktop"),
+        ("دکستاپ", "desktop"),
         ("میز کار", "desktop"),
         ("اسناد", "documents"),
         ("داکیومنت", "documents"),
@@ -224,9 +225,13 @@ def handle(text):
 
     # --- Files: create / print / open ---
     print_intent = any(w in t for w in ["پرینت", "چاپ"])
-    create_intent = (
+    create_intent = any(w in t for w in ["بساز", "بسازید", "ایجاد", "درست کن", "بسازش"]) and (
         "فایل" in t
-        and any(w in t for w in ["بساز", "بسازید", "ایجاد", "درست کن", "بسازش"])
+        or "ورد" in t
+        or "اکسل" in t
+        or "پی دی اف" in t
+        or "پاورپوینت" in t
+        or "سند" in t
     )
     open_file_intent = (
         "فایل" in t
@@ -236,12 +241,15 @@ def handle(text):
     )
 
     if create_intent:
-        name = extract_filename_from_persian(t)
-        if not name:
-            return "Tell me the file name, for example: create a file named notes"
+        from files import detect_file_type
+        name = extract_filename_from_persian(t) or ""
+        # Don't treat type words as the file name
+        if name.lower() in {"ورد", "word", "اکسل", "فایل", "سند", "پی", "دی", "اف"}:
+            name = ""
         folder = _detect_folder(t)
-        path = create_file(name, folder=folder, open_after=True)
-        return f"OK, created {path}"
+        ftype = detect_file_type(t)
+        path = create_file(name, folder=folder, open_after=True, file_type=ftype or t)
+        return f"چشم، ساختم: {path}"
 
     if print_intent:
         name = extract_filename_from_persian(t)
