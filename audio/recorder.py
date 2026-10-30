@@ -20,7 +20,13 @@ def read_frame(stream):
     return frame[:, 0]
 
 
-def record_sentence(stream):
+def record_sentence(stream, start_timeout: float | None = None):
+    """
+    Record one utterance after speech starts.
+    start_timeout: seconds to wait for the user to start talking (None = START_TIMEOUT).
+    Use a large value in conversation session so they need not re-wake.
+    """
+    wait = START_TIMEOUT if start_timeout is None else float(start_timeout)
     _vad.reset_states()
     preroll = deque(maxlen=4)       # keep a few frames so the first word is not cut
     frames = []
@@ -37,7 +43,7 @@ def record_sentence(stream):
             if speech:
                 started = True
                 frames.extend(preroll)
-            elif time.monotonic() - t0 > START_TIMEOUT:
+            elif time.monotonic() - t0 > wait:
                 return None
         else:
             frames.append(frame)

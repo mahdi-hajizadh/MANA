@@ -53,8 +53,29 @@ _CHAT_MARKERS = (
 
 SENSITIVE = {"close_app_tool", "print_file_tool", "delete_file_tool"}
 
+# Returned by process() so main can exit Mana for real
+QUIT_TOKEN = "__MANA_QUIT__"
+
+# Close Mana itself (not other apps like Chrome)
+_QUIT_MARKERS = (
+    "خاموش شو", "خاموشش کن", "خاموش بشو",
+    "بسته شو", "بستشو", "ببندشو", "خودت رو ببند", "خودتو ببند",
+    "مانا رو ببند", "برنامه رو ببند", "از برنامه خارج", "خروج از مانا",
+    "خداحافظ مانا", "برو کنار",
+)
+
 YES = {"بله", "آره", "آری", "بلی", "yes", "y", "ok", "okay", "باشه", "حتما", "انجام بده", "مطمئنم"}
 NO = {"نه", "نخیر", "no", "n", "لغو", "بیخیال", "نکن", "صرف نظر"}
+
+
+def wants_quit(text: str) -> bool:
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    # «کروم رو ببند» is not quitting Mana
+    if any(a in t for a in ("کروم", "تلگرام", "ورد", "اکسل", "نوت", "پنجره", "فایل")):
+        return False
+    return any(m in t for m in _QUIT_MARKERS)
 
 
 def open_app(name: str):
@@ -615,10 +636,15 @@ def process(text: str):
     if not raw:
         return None
 
+    if wants_quit(raw):
+        MEM.add_user(raw)
+        MEM.add_assistant("خداحافظ")
+        return QUIT_TOKEN
+
     # Hard stop / barge-in phrase even outside TTS
     if any(w in raw for w in ("بس کن", "ساکت شو", "قطع کن", "دیگه حرف نزن")):
         stop_speaking()
-        return "OK, stopped."
+        return "باشه، ساکت شدم."
 
     confirmed = _handle_confirmation(raw)
     if confirmed is not None:

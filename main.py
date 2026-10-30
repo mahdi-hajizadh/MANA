@@ -20,6 +20,9 @@ logging.basicConfig(
 _mutex = None
 stop = threading.Event()
 
+# After wake, keep listening this long for the next utterance (no re-wake)
+SESSION_LISTEN_TIMEOUT = 120.0
+
 
 def _parse_args(argv=None):
     p = argparse.ArgumentParser(description="Mana — always-on voice assistant")
@@ -126,29 +129,43 @@ def quit_app(icon, item):
 def _start_barge_in_watcher():
     """
     Disabled for now: speaker→mic feedback was cutting replies after «سلام».
-    User can still say «بس کن» on the next wake to stop (handled in brain).
+    User can still say «بس کن» on the next turn to stop (handled in brain).
     """
     return
 
 
-def handle_one_command(stream, read_frame, wakeword, record_sentence, transcribe,
-                       process, handle, speak, overlay=None):
+def _flush_mic(stream, wakeword):
+    n = stream.read_available
+    if n:
+        stream.read(n)
+    wakeword.reset()
+
+
+def _run_utterance(stream, read_frame, wakeword, record_sentence, transcribe,
+                   process, handle, speak, overlay, *, start_timeout, beep=False):
+    """
+    Listen once, process, speak. Returns:
+      "ok" | "empty" | "quit"
+    """
     import winsound
+
+    from brain import QUIT_TOKEN
 
     if overlay:
         overlay.show("Listening…", "بگو دستورت را")
     say("Listening...")
-    winsound.Beep(880, 100)
+    if beep:
+        winsound.Beep(880, 100)
     for _ in range(5):
         read_frame(stream)
     wakeword.reset()
 
-    audio = record_sentence(stream)
+    audio = record_sentence(stream, start_timeout=start_timeout)
     if audio is None:
         say("Heard nothing")
         if overlay:
-            overlay.set_status("نشنیدم", "دوباره Hey Jarvis بگو")
-        return
+            overlay.set_status("گوش می‌دم", "منتظر دستور بعدی…")
+        return "empty"
 
     if overlay:
         overlay.set_status("Thinking…", "در حال فهمیدن…")
@@ -158,8 +175,8 @@ def handle_one_command(stream, read_frame, wakeword, record_sentence, transcribe
     if not text:
         say("Could not understand")
         if overlay:
-            overlay.set_status("نفهمیدم", "دوباره Hey Jarvis بگو")
-        return
+            overlay.set_status("نفهمیدم", "دوباره بگو")
+        return "empty"
 
     if overlay:
         overlay.set_status("Heard", text)
@@ -174,19 +191,52 @@ def handle_one_command(stream, read_frame, wakeword, record_sentence, transcribe
     reply = reply or "I don't know that command yet"
     say(f"Action: {reply}")
 
+    if reply == QUIT_TOKEN:
+        if overlay:
+            overlay.set_status("خداحافظ", "دارم می‌بندم…")
+        speak("خداحافظ")
+        _flush_mic(stream, wakeword)
+        return "quit"
+
     if overlay:
         overlay.set_status("Mana", reply)
     _start_barge_in_watcher()
     speak(reply)
 
-    # Keep overlay up — idle until next wake (don't close the panel)
     if overlay:
-        overlay.set_status("آماده", "بگو Hey Jarvis")
+        overlay.set_status("گوش می‌دم", "دستور بعدی را بگو")
 
-    n = stream.read_available
-    if n:
-        stream.read(n)
-    wakeword.reset()
+    _flush_mic(stream, wakeword)
+    return "ok"
+
+
+def run_conversation_session(stream, read_frame, wakeword, record_sentence,
+                             transcribe, process, handle, speak, overlay=None):
+    """
+    After Hey Jarvis: keep taking commands until «خاموش شو» / «بسته شو»
+    or the process stop event. No need to say the wake word again.
+    """
+    # First turn after wake — short wait + beep
+    result = _run_utterance(
+        stream, read_frame, wakeword, record_sentence, transcribe,
+        process, handle, speak, overlay,
+        start_timeout=8.0,
+        beep=True,
+    )
+    if result == "quit":
+        return "quit"
+
+    while not stop.is_set():
+        result = _run_utterance(
+            stream, read_frame, wakeword, record_sentence, transcribe,
+            process, handle, speak, overlay,
+            start_timeout=SESSION_LISTEN_TIMEOUT,
+            beep=False,
+        )
+        if result == "quit":
+            return "quit"
+        # "empty" = silence timeout → stay in session and keep listening
+    return "stop"
 
 
 def assistant_loop(overlay=None):
@@ -200,13 +250,13 @@ def assistant_loop(overlay=None):
     from brain import process
 
     with sd.InputStream(samplerate=SR, channels=1, dtype="int16", blocksize=FRAME) as stream:
-        say("Ready. Always listening — say: Hey Jarvis")
-        speak("مانا آماده‌ست")
+        say("Ready in tray — say: Hey Jarvis (UI stays hidden until then)")
         while not stop.is_set():
             if not wakeword.detect(read_frame(stream)):
                 continue
+            say("Session started")
             try:
-                handle_one_command(
+                outcome = run_conversation_session(
                     stream, read_frame, wakeword, record_sentence,
                     transcribe, process, handle, speak, overlay=overlay,
                 )
@@ -215,6 +265,23 @@ def assistant_loop(overlay=None):
                 say("Something went wrong (see mana.log)")
                 if overlay:
                     overlay.set_status("خطا", "جزئیات در mana.log")
+                outcome = "error"
+
+            if outcome == "quit":
+                say("Quitting Mana…")
+                if overlay:
+                    try:
+                        overlay.hide(delay_ms=400)
+                    except Exception:
+                        pass
+                stop.set()
+                break
+
+            if overlay:
+                try:
+                    overlay.hide(delay_ms=600)
+                except Exception:
+                    pass
             say("Waiting for Hey Jarvis...")
 
 
@@ -233,8 +300,7 @@ def run_assistant():
     overlay = get_overlay()
     # Load Whisper once at start so the first command is not slow
     warm_stt()
-    if overlay:
-        overlay.show("آماده", "بگو Hey Jarvis")
+    # Do NOT show overlay until the user says Hey Jarvis
 
     icon = pystray.Icon(
         "mana",
