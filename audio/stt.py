@@ -32,13 +32,22 @@ def _get_model():
     return _model
 
 
+def warm_up():
+    """Load the model at startup so the first command is fast."""
+    _get_model()
+
+
 def transcribe(audio):
     audio = audio.astype(np.float32) / 32768.0
+    # beam_size=1 is much faster; still accurate enough for short voice commands
     segments, _ = _get_model().transcribe(
         audio,
         language="fa",
-        beam_size=5,
+        beam_size=1,
+        best_of=1,
+        vad_filter=True,
         condition_on_previous_text=False,
+        without_timestamps=True,
         initial_prompt=PROMPT,
     )
     return " ".join(s.text.strip() for s in segments).strip()

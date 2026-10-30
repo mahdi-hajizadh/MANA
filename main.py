@@ -147,8 +147,7 @@ def handle_one_command(stream, read_frame, wakeword, record_sentence, transcribe
     if audio is None:
         say("Heard nothing")
         if overlay:
-            overlay.set_status("نشنیدم", "دوباره صدا بزن")
-            overlay.hide(delay_ms=1600)
+            overlay.set_status("نشنیدم", "دوباره Hey Jarvis بگو")
         return
 
     if overlay:
@@ -159,8 +158,7 @@ def handle_one_command(stream, read_frame, wakeword, record_sentence, transcribe
     if not text:
         say("Could not understand")
         if overlay:
-            overlay.set_status("نفهمیدم", "")
-            overlay.hide(delay_ms=1600)
+            overlay.set_status("نفهمیدم", "دوباره Hey Jarvis بگو")
         return
 
     if overlay:
@@ -181,8 +179,9 @@ def handle_one_command(stream, read_frame, wakeword, record_sentence, transcribe
     _start_barge_in_watcher()
     speak(reply)
 
+    # Keep overlay up — idle until next wake (don't close the panel)
     if overlay:
-        overlay.hide(delay_ms=900)
+        overlay.set_status("آماده", "بگو Hey Jarvis")
 
     n = stream.read_available
     if n:
@@ -216,7 +215,6 @@ def assistant_loop(overlay=None):
                 say("Something went wrong (see mana.log)")
                 if overlay:
                     overlay.set_status("خطا", "جزئیات در mana.log")
-                    overlay.hide(delay_ms=2000)
             say("Waiting for Hey Jarvis...")
 
 
@@ -226,12 +224,17 @@ def run_assistant():
 
     # Import heavy deps before opening the UI, so a missing package fails cleanly
     from actions import handle  # noqa: F401
+    from audio.stt import warm_up as warm_stt
     from brain import process  # noqa: F401
     from ui.overlay import get_overlay
 
     _mutex = _ensure_single_instance()
     _ensure_ollama()
     overlay = get_overlay()
+    # Load Whisper once at start so the first command is not slow
+    warm_stt()
+    if overlay:
+        overlay.show("آماده", "بگو Hey Jarvis")
 
     icon = pystray.Icon(
         "mana",

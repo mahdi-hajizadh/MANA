@@ -48,12 +48,12 @@ def _clean_for_speech(text: str) -> str:
 
 
 def _split_sentences(text: str) -> list[str]:
-    """Split long answers; keep short chat replies as one piece so they play fully."""
+    """Split for TTS; keep short replies as one piece. Cap length so speech stays snappy."""
     text = _clean_for_speech(text)
     if not text:
         return []
-    # Short social replies: one breath, full sentence
-    if len(text) <= 220:
+    # Short social replies: one breath
+    if len(text) <= 180:
         return [text]
     parts = re.split(r"(?<=[.!?…؟!])\s+", text)
     out = []
@@ -61,6 +61,16 @@ def _split_sentences(text: str) -> list[str]:
         p = p.strip()
         if p:
             out.append(p)
+    # Speak at most two sentences — full text stays on the overlay
+    if len(out) > 2:
+        out = out[:2]
+    # Hard cap total spoken chars
+    joined = " ".join(out)
+    if len(joined) > 220:
+        cut = joined[:220]
+        sp = cut.rfind(" ")
+        joined = (cut[:sp] if sp > 80 else cut).rstrip("،, ") + "."
+        return [joined]
     return out or [text]
 
 

@@ -31,11 +31,11 @@ CHAT_MODEL = get("chat_model", MODEL)
 
 SYSTEM = (
     "You are Mana (مانا), a friendly Persian companion AND Windows voice assistant. "
-    "The user speaks Persian. You can both chat socially and control the PC with tools. "
-    "If the user is greeting or making small talk (سلام، چطوری، حرف بزن، احوالپرسی), "
-    "DO NOT call tools — answer warmly in natural Persian, 2 to 4 short sentences, "
-    "like a kind friend. No English, no emoji. "
+    "The user speaks Persian. Keep EVERY spoken reply short: 1–2 sentences max. "
+    "If greeting or small talk, DO NOT call tools — answer warmly, briefly. No English, no emoji. "
+    "If they ask what you can do, name 4–5 abilities in one short sentence, then invite a command. "
     "If they ask for a computer action, use tools. You may call multiple tools in one turn. "
+    "After tools, reply with one short Persian status line only. "
     "Resolve pronouns using Recent focus («بازش کن», «همونو پرینت بگیر», «اولی»). "
     "find_file uses Everything. Creating files: name = spoken title only; "
     "ورد/وورد→file_type=docx, اکسل→xlsx; دکستاپ/دکستاب→folder=desktop. "
@@ -48,6 +48,7 @@ _CHAT_MARKERS = (
     "سلام", "درود", "چطوری", "چطوره", "خوبی", "خوبید", "احوال", "حالت",
     "چه خبر", "صبح بخیر", "شب بخیر", "ممنون", "مرسی", "عاشقتم", "دوست دارم",
     "حرف بزن", "گپ بزن", "صحبت", "کی هستی", "اسمت چیه", "معارفه",
+    "قابلیت", "چی بلدی", "چه کارا", "چه کارهایی", "کمکم کن چی",
 )
 
 SENSITIVE = {"close_app_tool", "print_file_tool", "delete_file_tool"}
@@ -319,7 +320,10 @@ def think(text: str, use_tools: bool = True):
         "model": MODEL if use_tools else CHAT_MODEL,
         "messages": messages,
         "think": False,
-        "options": {"temperature": 0 if use_tools else 0.6},
+        "options": {
+            "temperature": 0 if use_tools else 0.6,
+            "num_predict": 180 if use_tools else 120,
+        },
     }
     if use_tools:
         kwargs["tools"] = TOOLS
@@ -339,7 +343,8 @@ def _chat_about(prompt: str) -> str:
                 "role": "system",
                 "content": (
                     "تو مانا هستی؛ دوست صمیمی و دستیار کاربر. "
-                    "فقط فارسی روان جواب بده، ۲ تا ۴ جملهٔ کوتاه و گرم. "
+                    "فقط فارسی روان، حداکثر دو جملهٔ کوتاه و گرم. "
+                    "اگه از قابلیت‌ها پرسید، در یک جمله چهار تا کار اصلی بگو. "
                     "ایموجی نگذار. مثل ربات خشک حرف نزن."
                 ),
             },
@@ -347,7 +352,7 @@ def _chat_about(prompt: str) -> str:
             {"role": "user", "content": prompt},
         ],
         think=False,
-        options={"temperature": 0.7},
+        options={"temperature": 0.7, "num_predict": 100},
     )
     return (r.message.content or "").strip()
 
