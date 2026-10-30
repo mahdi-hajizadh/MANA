@@ -184,6 +184,36 @@ def handle(text):
             pass
         return "باشه، ساکت شدم."
 
+    # Clock / date / battery (fast path — no LLM)
+    if any(w in t for w in ("ساعت چنده", "ساعت چند", "چند ساعت", "ساعت رو بگو")) or (
+        "ساعت" in t and any(w in t for w in ("بگو", "چند", "چیه"))
+    ):
+        from system_ops import speakable_time
+        return speakable_time()
+    if any(w in t for w in ("تاریخ", "امروز چندمه", "چه روزیه", "چه روزی")):
+        from system_ops import speakable_date
+        return speakable_date()
+    if "باتری" in t or ("شارژ" in t and "چند" in t):
+        from system_ops import speakable_battery
+        return speakable_battery()
+
+    if any(w in t for w in ("قفل کن", "قفلش کن", "لاک کن", "صفحه رو قفل")):
+        from system_ops import lock_workstation
+        return lock_workstation()
+
+    if "تنظیمات" in t and any(w in words for w in OPEN_WORDS + ["بیار", "برو"]):
+        from system_ops import open_settings
+        page = ""
+        if "بلوتوث" in t:
+            page = "bluetooth"
+        elif "وای فای" in t or "وای‌فای" in t or "wifi" in t:
+            page = "wifi"
+        elif "صدا" in t:
+            page = "sound"
+        elif "نمایش" in t or "صفحه" in t:
+            page = "display"
+        return open_settings(page)
+
     # Timers (keyword fallback)
     if "تایمر" in t or "یادآور" in t or "آلارم" in t:
         from timers import cancel_timers, set_timer

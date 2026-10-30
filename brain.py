@@ -53,34 +53,41 @@ def _chat_model_ready() -> str:
     return MODEL
 
 SYSTEM = (
-    "You are Mana (مانا), a friendly Persian companion AND Windows voice assistant. "
+    "You are Mana (مانا), a Jarvis-like Persian companion AND Windows voice assistant. "
     "The user speaks Persian. "
     "Default replies: 1–2 short spoken sentences. "
-    "If they ask for a FULL explanation (کامل، مفصل، جزئیات), answer fully in clear Persian "
-    "with short sentences (so speech can start early). "
     "If greeting or small talk, DO NOT call tools — answer warmly. "
     "Always reply in spoken Persian only (no English words, no Latin letters, no emoji). "
-    "Prefer colloquial forms: می‌خوام، اینو، بازش کن — easy for text-to-speech. "
-    "If they ask for a computer action, use tools. You may call multiple tools in one turn. "
+    "If they ask for a computer action OR a fact from the web, USE tools. "
+    "You may call multiple tools in one turn for multi-step requests "
+    "(e.g. open Chrome then open a site). "
     "After tools, reply with one short Persian status line only. "
-    "Resolve pronouns using Recent focus («بازش کن», «همونو پرینت بگیر», «اولی»). "
+    "Use get_datetime_info / get_battery_info for ساعت و تاریخ و باتری. "
+    "Use web_answer for دانش عمومی / خبر / «کیه» / «چیه». "
+    "Use lock_pc, open_settings_tool, type_text_tool when asked. "
+    "sleep/shutdown/empty recycle need confirmation. "
+    "Resolve pronouns using Recent focus. "
     "find_file uses Everything. Creating files: name = spoken title only; "
     "ورد/وورد→file_type=docx, اکسل→xlsx; دکستاپ/دکستاب→folder=desktop. "
-    "print_file needs confirmation. Convert Persian numbers to digits. "
+    "Convert Persian numbers to digits. "
     "Never invent that you completed an action without calling a tool."
 )
 
 # Instant spoken answer — no Ollama wait for «چه کار می‌تونی بکنی»
 _CAPABILITIES_FA = (
-    "من مانا هستم. "
-    "می‌تونم برنامه‌ها رو باز یا ببندم. "
-    "صدا و روشنایی صفحه رو تنظیم کنم. "
-    "فایل بسازم، پیدا کنم، باز کنم یا پرینت بگیرم. "
-    "سایت باز کنم، اسکرین‌شات بگیرم، تایمر بذارم، "
+    "من مانا هستم، دستیار صوتی ویندوزت. "
+    "می‌تونم برنامه باز و بسته کنم، صدا و نور صفحه رو تنظیم کنم، "
+    "فایل بسازم و پیدا کنم و پرینت بگیرم، سایت باز کنم، "
+    "اسکرین‌شات و تایمر بذارم، ساعت و باتری بگم، "
+    "صفحه رو قفل کنم، تنظیمات ویندوز رو باز کنم، "
+    "تو پنجره فعال برات تایپ کنم، از وب جواب پیدا کنم، "
     "و باهات حرف بزنم. بگو چی کار کنم."
 )
 
-SENSITIVE = {"close_app_tool", "print_file_tool", "delete_file_tool"}
+SENSITIVE = {
+    "close_app_tool", "print_file_tool", "delete_file_tool",
+    "sleep_pc_tool", "shutdown_pc_tool", "empty_recycle_bin_tool",
+}
 
 # Returned by process() so main can exit Mana for real
 QUIT_TOKEN = "__MANA_QUIT__"
@@ -248,12 +255,76 @@ def window_control(action: str):
     """
 
 
+def get_datetime_info(what: str = "now"):
+    """
+    Tell the current time and/or date in Persian.
+
+    Args:
+        what: time, date, or now (both)
+    """
+
+
+def get_battery_info():
+    """Report laptop battery percent and charging status in Persian."""
+
+
+def lock_pc():
+    """Lock the Windows session (Win+L)."""
+
+
+def open_settings_tool(page: str = ""):
+    """
+    Open Windows Settings.
+
+    Args:
+        page: optional — system, display, bluetooth, wifi, sound, apps, update
+    """
+
+
+def sleep_pc_tool():
+    """Put the PC to sleep. Requires confirmation."""
+
+
+def shutdown_pc_tool(restart: bool = False):
+    """
+    Shut down or restart Windows. Requires confirmation.
+
+    Args:
+        restart: if true, restart instead of shut down
+    """
+
+
+def empty_recycle_bin_tool():
+    """Empty the Recycle Bin. Requires confirmation."""
+
+
+def type_text_tool(text: str):
+    """
+    Type / paste Persian or English text into the focused window.
+
+    Args:
+        text: the exact text to insert
+    """
+
+
+def web_answer(query: str):
+    """
+    Look up a factual question on the web (DuckDuckGo / Wikipedia FA) and answer briefly.
+
+    Args:
+        query: the question or topic in Persian or English
+    """
+
+
 TOOLS = [
     open_app, close_app_tool, set_volume_tool, change_volume,
     set_brightness_tool, take_screenshot_tool, open_website,
     create_file_tool, find_file_tool, print_file_tool, open_file_tool, open_folder_tool,
     clipboard_summarize, clipboard_translate, read_active_window,
     set_timer_tool, cancel_timers_tool, media_control, window_control,
+    get_datetime_info, get_battery_info, lock_pc, open_settings_tool,
+    sleep_pc_tool, shutdown_pc_tool, empty_recycle_bin_tool,
+    type_text_tool, web_answer,
 ]
 
 
@@ -506,7 +577,16 @@ def run_tool(call, *, confirmed: bool = False):
         return f"مطمئنی؟ پرینت {found.name} به تعداد {copies}. بگو بله یا نه."
 
     if name in SENSITIVE and not confirmed:
-        summary = f"بستن {args.get('name')}" if name == "close_app_tool" else f"{name} {args}"
+        if name == "close_app_tool":
+            summary = f"بستن {args.get('name')}"
+        elif name == "sleep_pc_tool":
+            summary = "خواباندن سیستم"
+        elif name == "shutdown_pc_tool":
+            summary = "ری‌استارت سیستم" if args.get("restart") else "خاموش کردن سیستم"
+        elif name == "empty_recycle_bin_tool":
+            summary = "خالی کردن سطل زباله"
+        else:
+            summary = f"{name} {args}"
         MEM.set_pending(name, dict(args), summary)
         return f"مطمئنی؟ {summary}. بگو بله یا نه."
 
@@ -684,6 +764,54 @@ def run_tool(call, *, confirmed: bool = False):
             restore_active()
             return "پنجره برگردانده شد."
         return "دستور پنجره را نفهمیدم."
+
+    if name == "get_datetime_info":
+        from system_ops import speakable_date, speakable_now, speakable_time
+        what = (args.get("what") or "now").lower()
+        if what == "time":
+            return speakable_time()
+        if what == "date":
+            return speakable_date()
+        return speakable_now()
+
+    if name == "get_battery_info":
+        from system_ops import speakable_battery
+        return speakable_battery()
+
+    if name == "lock_pc":
+        from system_ops import lock_workstation
+        return lock_workstation()
+
+    if name == "open_settings_tool":
+        from system_ops import open_settings
+        return open_settings(args.get("page", "") or "")
+
+    if name == "sleep_pc_tool":
+        from system_ops import sleep_pc
+        return sleep_pc()
+
+    if name == "shutdown_pc_tool":
+        from system_ops import shutdown_pc
+        return shutdown_pc(restart=bool(args.get("restart")))
+
+    if name == "empty_recycle_bin_tool":
+        from system_ops import empty_recycle_bin
+        return empty_recycle_bin()
+
+    if name == "type_text_tool":
+        from system_ops import type_into_foreground
+        return type_into_foreground(args.get("text", "") or "")
+
+    if name == "web_answer":
+        from system_ops import web_lookup
+        raw_ans = web_lookup(args.get("query", "") or "")
+        # Rephrase to short spoken Persian when the snippet is long/English
+        if len(raw_ans) > 220 or any(c.isascii() and c.isalpha() for c in raw_ans[:80]):
+            return _chat_about(
+                "این نتیجه جستجو را در حداکثر دو جملهٔ کوتاه فارسی روان برای گفتن با صدا خلاصه کن:\n"
+                + raw_ans
+            )
+        return raw_ans
 
     return None
 
