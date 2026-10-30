@@ -147,8 +147,10 @@ def _run_utterance(stream, read_frame, wakeword, record_sentence, transcribe,
     Listen once, process, speak. Returns:
       "ok" | "empty" | "quit"
     """
+    import queue
     import winsound
 
+    from audio.tts import speak_queue_loop
     from brain import QUIT_TOKEN
 
     if overlay:
@@ -181,27 +183,53 @@ def _run_utterance(stream, read_frame, wakeword, record_sentence, transcribe,
     if overlay:
         overlay.set_status("Heard", text)
 
+    # Live speech: speak each sentence as the model produces it
+    speech_q = queue.Queue()
+    spoken_parts = []
+    speech_started = threading.Event()
+
+    def on_sentence(sent: str):
+        spoken_parts.append(sent)
+        if overlay:
+            overlay.set_status("Mana", " ".join(spoken_parts))
+        speech_q.put(sent)
+        if not speech_started.is_set():
+            speech_started.set()
+
+    player = threading.Thread(
+        target=speak_queue_loop,
+        args=(speech_q,),
+        kwargs={"on_start": _start_barge_in_watcher},
+        daemon=True,
+    )
+    player.start()
+
     try:
-        reply = process(text)
+        reply = process(text, on_sentence=on_sentence)
     except Exception:
         logging.exception("Brain error (Ollama)")
         reply = None
     if not reply:
         reply = handle(text)
-    reply = reply or "این دستور را هنوز بلد نیستم."
-    say(f"Action: {reply}")
-
+        if reply:
+            on_sentence(reply)
     if reply == QUIT_TOKEN:
+        say("Action: خداحافظ (خروج)")
+        speech_q.put(None)
+        player.join(timeout=30)
         if overlay:
             overlay.set_status("خداحافظ", "دارم می‌بندم…")
         speak("خداحافظ")
         _flush_mic(stream, wakeword)
         return "quit"
 
-    if overlay:
-        overlay.set_status("Mana", reply)
-    _start_barge_in_watcher()
-    speak(reply)
+    reply = reply or "این دستور را هنوز بلد نیستم."
+    if not spoken_parts and reply:
+        on_sentence(reply)
+    say(f"Action: {reply}")
+
+    speech_q.put(None)
+    player.join(timeout=120)
 
     if overlay:
         overlay.set_status("گوش می‌دم", "دستور بعدی را بگو")

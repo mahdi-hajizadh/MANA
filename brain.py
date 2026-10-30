@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import ollama
@@ -31,11 +32,13 @@ CHAT_MODEL = get("chat_model", MODEL)
 
 SYSTEM = (
     "You are Mana (مانا), a friendly Persian companion AND Windows voice assistant. "
-    "The user speaks Persian. Keep EVERY spoken reply short: 1–2 sentences max. "
-    "If greeting or small talk, DO NOT call tools — answer warmly, briefly. "
+    "The user speaks Persian. "
+    "Default replies: 1–2 short spoken sentences. "
+    "If they ask for a FULL explanation (کامل، مفصل، جزئیات), answer fully in clear Persian "
+    "with short sentences (so speech can start early). "
+    "If greeting or small talk, DO NOT call tools — answer warmly. "
     "Always reply in spoken Persian only (no English words, no Latin letters, no emoji). "
     "Prefer colloquial forms: می‌خوام، اینو، بازش کن — easy for text-to-speech. "
-    "If they ask what you can do, name 4–5 abilities in one short sentence, then invite a command. "
     "If they ask for a computer action, use tools. You may call multiple tools in one turn. "
     "After tools, reply with one short Persian status line only. "
     "Resolve pronouns using Recent focus («بازش کن», «همونو پرینت بگیر», «اولی»). "
@@ -58,13 +61,20 @@ SENSITIVE = {"close_app_tool", "print_file_tool", "delete_file_tool"}
 # Returned by process() so main can exit Mana for real
 QUIT_TOKEN = "__MANA_QUIT__"
 
-# Close Mana itself (not other apps like Chrome)
+# Close Mana itself (not other apps like Chrome). Includes common Whisper mishears.
 _QUIT_MARKERS = (
-    "خاموش شو", "خاموشش کن", "خاموش بشو",
-    "بسته شو", "بستشو", "ببندشو", "خودت رو ببند", "خودتو ببند",
-    "مانا رو ببند", "برنامه رو ببند", "از برنامه خارج", "خروج از مانا",
-    "خداحافظ مانا", "برو کنار",
+    "خاموش شو", "خاموشش کن", "خاموش بشو", "خاموش شد", "خاموششد", "خاموششو", "خاموشش",
+    "بسته شو", "بستشو", "بستش", "ببندش", "ببندشو", "ببندش کن",
+    "خودت رو ببند", "خودتو ببند", "خودت را ببند",
+    "مانا رو ببند", "برنامه رو ببند", "از برنامه خارج", "خروج از مانا", "خروج",
+    "خداحافظ", "خدا حافظ", "خدانگهدار", "خدا نگهدار", "برو کنار", "تمام",
 )
+_QUIT_EXACT = {
+    "بستش", "ببندش", "بستشو", "ببندشو", "بسته شو", "ببند",
+    "خاموش", "خاموش شو", "خاموش شد", "خاموششو", "خاموششد", "خاموشش",
+    "خروج", "خداحافظ", "خدا حافظ", "تمام", "بس",
+}
+
 
 YES = {"بله", "آره", "آری", "بلی", "yes", "y", "ok", "okay", "باشه", "حتما", "انجام بده", "مطمئنم"}
 NO = {"نه", "نخیر", "no", "n", "لغو", "بیخیال", "نکن", "صرف نظر"}
@@ -74,9 +84,20 @@ def wants_quit(text: str) -> bool:
     t = (text or "").strip().lower()
     if not t:
         return False
+    # Strip trailing punctuation Whisper adds
+    t = t.strip("۔.!?؟،, ").strip()
+    compact = t.replace(" ", "").replace("‌", "")
     # «کروم رو ببند» is not quitting Mana
-    if any(a in t for a in ("کروم", "تلگرام", "ورد", "اکسل", "نوت", "پنجره", "فایل")):
-        return False
+    if any(a in t for a in ("کروم", "تلگرام", "ورد", "اکسل", "نوت پد", "پنجره", "فایل", "سایت")):
+        if "مانا" not in t and "برنامه" not in t and "خودت" not in t:
+            return False
+    if t in _QUIT_EXACT or compact in {x.replace(" ", "") for x in _QUIT_EXACT}:
+        return True
+    # STT: «چار بیس» / «خدا حافط» ≈ خداحافظ
+    if "خداحافظ" in t or "خدا حافظ" in t or "خداحاف" in compact or "چاربیس" in compact:
+        return True
+    if "خاموش" in t and not any(a in t for a in ("سیستم", "کامپیوتر", "لپتاپ", "ویندوز")):
+        return True
     return any(m in t for m in _QUIT_MARKERS)
 
 
@@ -358,26 +379,79 @@ def clamp(n):
     return max(0, min(100, int(n)))
 
 
-def _chat_about(prompt: str) -> str:
-    r = ollama.chat(
+def _wants_full_answer(prompt: str) -> bool:
+    t = prompt or ""
+    return any(w in t for w in ("کامل", "مفصل", "جزئیات", "همه", "تمامی", "توضیح بده", "توضیحش بده"))
+
+
+def _chat_system_for(prompt: str) -> str:
+    if _wants_full_answer(prompt):
+        return (
+            "تو مانا هستی؛ دوست و دستیار ویندوز. "
+            "کاربر توضیح کامل خواسته — کامل و شفاف به فارسی روان جواب بده، "
+            "جمله‌های کوتاه پشت‌سرهم (هر جمله جدا). ایموجی و انگلیسی نگذار."
+        )
+    return (
+        "تو مانا هستی؛ دوست صمیمی و دستیار کاربر. "
+        "فقط فارسی روان، حداکثر دو جملهٔ کوتاه و گرم. "
+        "ایموجی نگذار. مثل ربات خشک حرف نزن."
+    )
+
+
+def _iter_stream_sentences(stream, on_sentence=None):
+    """Yield sentences as the model streams; optionally notify for live TTS."""
+    buf = ""
+    full = []
+    for chunk in stream:
+        msg = getattr(chunk, "message", None)
+        piece = (getattr(msg, "content", None) or "") if msg is not None else ""
+        if not piece and isinstance(chunk, dict):
+            piece = ((chunk.get("message") or {}).get("content")) or ""
+        if not piece:
+            continue
+        buf += piece
+        while True:
+            m = re.search(r"[.!?…؟!]\s*", buf)
+            if not m:
+                # Also split on long comma clauses for earlier speech
+                if len(buf) >= 90 and "،" in buf[40:]:
+                    idx = buf.find("،", 40) + 1
+                    sent = buf[:idx].strip()
+                    buf = buf[idx:].lstrip()
+                    if sent:
+                        full.append(sent)
+                        if on_sentence:
+                            on_sentence(sent)
+                    continue
+                break
+            sent = buf[: m.end()].strip()
+            buf = buf[m.end() :]
+            if sent:
+                full.append(sent)
+                if on_sentence:
+                    on_sentence(sent)
+    tail = buf.strip()
+    if tail:
+        full.append(tail)
+        if on_sentence:
+            on_sentence(tail)
+    return " ".join(full).strip()
+
+
+def _chat_about(prompt: str, on_sentence=None) -> str:
+    long = _wants_full_answer(prompt)
+    stream = ollama.chat(
         model=CHAT_MODEL,
         messages=[
-            {
-                "role": "system",
-                "content": (
-                    "تو مانا هستی؛ دوست صمیمی و دستیار کاربر. "
-                    "فقط فارسی روان، حداکثر دو جملهٔ کوتاه و گرم. "
-                    "اگه از قابلیت‌ها پرسید، در یک جمله چهار تا کار اصلی بگو. "
-                    "ایموجی نگذار. مثل ربات خشک حرف نزن."
-                ),
-            },
+            {"role": "system", "content": _chat_system_for(prompt)},
             *MEM.history()[-6:],
             {"role": "user", "content": prompt},
         ],
         think=False,
-        options={"temperature": 0.7, "num_predict": 100},
+        stream=True,
+        options={"temperature": 0.7, "num_predict": 420 if long else 120},
     )
-    return (r.message.content or "").strip()
+    return _iter_stream_sentences(stream, on_sentence=on_sentence)
 
 
 def _looks_like_chat(text: str) -> bool:
@@ -631,13 +705,20 @@ def _handle_confirmation(text: str) -> str | None:
     return f"منتظرم: {MEM.pending.summary}. بگو بله یا نه."
 
 
-def process(text: str):
-    """Brain entry: memory, confirmation, multi-tool plans, Persian chat."""
+def process(text: str, on_sentence=None):
+    """
+    Brain entry: memory, confirmation, multi-tool plans, Persian chat.
+    on_sentence(str): called as each spoken sentence becomes ready (live TTS).
+    """
     from audio.tts import stop_speaking
 
     raw = (text or "").strip()
     if not raw:
         return None
+
+    def _emit(s: str):
+        if s and on_sentence:
+            on_sentence(s)
 
     if wants_quit(raw):
         MEM.add_user(raw)
@@ -647,12 +728,15 @@ def process(text: str):
     # Hard stop / barge-in phrase even outside TTS
     if any(w in raw for w in ("بس کن", "ساکت شو", "قطع کن", "دیگه حرف نزن")):
         stop_speaking()
-        return "باشه، ساکت شدم."
+        reply = "باشه، ساکت شدم."
+        _emit(reply)
+        return reply
 
     confirmed = _handle_confirmation(raw)
     if confirmed is not None:
         MEM.add_user(raw)
         MEM.add_assistant(confirmed)
+        _emit(confirmed)
         return confirmed
 
     # Fast path: «اولی رو باز کن» / «دومی رو پرینت بگیر» using last Everything hits
@@ -662,7 +746,6 @@ def process(text: str):
         MEM.add_user(raw)
         if any(w in raw for w in ("پرینت", "چاپ")):
             copies = 1
-            # crude: «۳ تا» before پرینت is handled by the LLM; ordinal path defaults to 1
             class _Call:
                 pass
             c = _Call()
@@ -681,13 +764,14 @@ def process(text: str):
             })()
             reply = run_tool(c) or "انجام نشد."
         MEM.add_assistant(reply)
+        _emit(reply)
         return reply
 
     MEM.add_user(raw)
 
-    # Social / hangout path — no tools, warmer chat model
+    # Social / hangout path — stream sentences for live speech
     if _looks_like_chat(raw):
-        content = _chat_about(raw)
+        content = _chat_about(raw, on_sentence=on_sentence)
         MEM.add_assistant(content or "")
         return content or None
 
@@ -701,11 +785,14 @@ def process(text: str):
                 break
         reply = " ".join(results)
         MEM.add_assistant(reply)
+        _emit(reply)
         return reply
 
     content = (msg.content or "").strip()
     if not content:
-        content = _chat_about(raw)
+        content = _chat_about(raw, on_sentence=on_sentence)
+    else:
+        _emit(content)
     MEM.add_assistant(content or "")
     return content or None
 

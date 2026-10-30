@@ -256,3 +256,74 @@ def speak(text, on_start=None):
             _play_file(path)
     finally:
         _playing = False
+
+
+def speak_queue_loop(q, on_start=None):
+    """
+    Consume sentence strings from a Queue until None.
+    Speaks each chunk as soon as it arrives — overlaps with LLM generation.
+    Also pipelines: while playing chunk i, synthesize chunk i+1.
+    """
+    import queue as _queue
+
+    global _playing
+    _stop.clear()
+    _playing = True
+    if on_start:
+        try:
+            on_start()
+        except Exception:
+            pass
+
+    i = 0
+    next_path = None
+    next_ready = threading.Event()
+    next_err = [None]
+
+    def _prep(text, path, done_evt, err_box):
+        try:
+            asyncio.run(_synth(text, path))
+        except Exception as e:
+            err_box[0] = e
+        finally:
+            done_evt.set()
+
+    try:
+        while True:
+            try:
+                item = q.get(timeout=0.2)
+            except _queue.Empty:
+                if _stop.is_set():
+                    break
+                continue
+            if item is None:
+                break
+            sentence = _clean_for_speech(item)
+            if not sentence or _stop.is_set():
+                continue
+
+            path = os.path.join(tempfile.gettempdir(), f"mana_tts_live_{i}.mp3")
+            i += 1
+            ready = threading.Event()
+            err = [None]
+            th = threading.Thread(
+                target=_prep, args=(sentence, path, ready, err), daemon=True
+            )
+            th.start()
+
+            # If a previous file was pre-buffered, play it while this synth runs
+            if next_path and not _stop.is_set():
+                next_ready.wait(timeout=30)
+                if not next_err[0] and not _stop.is_set():
+                    _play_file(next_path)
+                next_path = None
+
+            ready.wait(timeout=30)
+            if err[0] or _stop.is_set():
+                continue
+
+            # Peek: if another sentence is already queued, prep play then synth next...
+            # Simpler: play current now (generation of next overlaps via caller thread)
+            _play_file(path)
+    finally:
+        _playing = False

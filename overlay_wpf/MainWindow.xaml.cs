@@ -1,6 +1,8 @@
 ﻿using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
@@ -24,6 +26,7 @@ public partial class MainWindow : Window
     private void Window_Loaded(object sender, RoutedEventArgs e)
     {
         PositionTopCenter();
+        TryEnableAcrylicBlur();
         Hide(); // start invisible until Python says show
         Opacity = 0;
         _stdinCts = new CancellationTokenSource();
@@ -35,6 +38,41 @@ public partial class MainWindow : Window
         var work = SystemParameters.WorkArea;
         Left = work.Left + (work.Width - Width) / 2;
         Top = work.Top + 36;
+    }
+
+    /// <summary>Windows acrylic / blur-behind for iPhone-like frosted glass.</summary>
+    private void TryEnableAcrylicBlur()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).EnsureHandle();
+            var accent = new AccentPolicy
+            {
+                AccentState = AccentState.ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                GradientColor = unchecked((int)0x99_1A2332), // AARRGGBB tint
+            };
+            var size = Marshal.SizeOf(accent);
+            var ptr = Marshal.AllocHGlobal(size);
+            Marshal.StructureToPtr(accent, ptr, false);
+            try
+            {
+                var data = new WindowCompositionAttributeData
+                {
+                    Attribute = WindowCompositionAttribute.WCA_ACCENT_POLICY,
+                    SizeOfData = size,
+                    Data = ptr,
+                };
+                SetWindowCompositionAttribute(hwnd, ref data);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(ptr);
+            }
+        }
+        catch
+        {
+            // Visual glass gradient still applies without OS blur
+        }
     }
 
     private async Task ReadStdinLoop(CancellationToken ct)
@@ -114,6 +152,7 @@ public partial class MainWindow : Window
     {
         _hideTimer.Stop();
         PositionTopCenter();
+        TryEnableAcrylicBlur();
         Show();
         Activate();
         var show = (Storyboard)FindResource("ShowStory");
@@ -147,4 +186,42 @@ public partial class MainWindow : Window
         Hide();
         Opacity = 0;
     }
+
+    #region Win32 acrylic
+
+    private enum AccentState
+    {
+        ACCENT_DISABLED = 0,
+        ACCENT_ENABLE_GRADIENT = 1,
+        ACCENT_ENABLE_TRANSPARENTGRADIENT = 2,
+        ACCENT_ENABLE_BLURBEHIND = 3,
+        ACCENT_ENABLE_ACRYLICBLURBEHIND = 4,
+    }
+
+    private enum WindowCompositionAttribute
+    {
+        WCA_ACCENT_POLICY = 19,
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AccentPolicy
+    {
+        public AccentState AccentState;
+        public int AccentFlags;
+        public int GradientColor;
+        public int AnimationId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowCompositionAttributeData
+    {
+        public WindowCompositionAttribute Attribute;
+        public IntPtr Data;
+        public int SizeOfData;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WindowCompositionAttributeData data);
+
+    #endregion
 }
