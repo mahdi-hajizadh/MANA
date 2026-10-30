@@ -1,6 +1,7 @@
 # Mana roadmap
 
-**Current stable line:** `v0.2.0` (GitHub Releases). Next product push: Siri-like overlay UI, then custom wake word.
+**In progress:** Siri-like overlay UI (`ui/overlay.py`) — release to GitHub *after* UI feels solid.
+**Tagged earlier:** `v0.2.0` docs/tag exist; full Releases publish waits for UI.
 
 ## Done in current tree
 - [x] Conversation memory + focus for pronouns

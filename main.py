@@ -154,9 +154,11 @@ def _start_barge_in_watcher():
 
 
 def handle_one_command(stream, read_frame, wakeword, record_sentence, transcribe,
-                       process, handle, speak):
+                       process, handle, speak, overlay=None):
     import winsound
 
+    if overlay:
+        overlay.show("Listening…", "بگو دستورت را")
     say("Listening...")
     winsound.Beep(880, 100)
     for _ in range(5):
@@ -166,14 +168,25 @@ def handle_one_command(stream, read_frame, wakeword, record_sentence, transcribe
     audio = record_sentence(stream)
     if audio is None:
         say("Heard nothing")
+        if overlay:
+            overlay.set_status("نشنیدم", "دوباره صدا بزن")
+            overlay.hide(delay_ms=1600)
         return
 
+    if overlay:
+        overlay.set_status("Thinking…", "در حال فهمیدن…")
     t = time.perf_counter()
     text = transcribe(audio)
     say(f"Heard: {text}   ({time.perf_counter() - t:.2f}s)")
     if not text:
         say("Could not understand")
+        if overlay:
+            overlay.set_status("نفهمیدم", "")
+            overlay.hide(delay_ms=1600)
         return
+
+    if overlay:
+        overlay.set_status("Heard", text)
 
     try:
         reply = process(text)
@@ -185,8 +198,13 @@ def handle_one_command(stream, read_frame, wakeword, record_sentence, transcribe
     reply = reply or "I don't know that command yet"
     say(f"Action: {reply}")
 
+    if overlay:
+        overlay.set_status("Mana", reply)
     _start_barge_in_watcher()
     speak(reply)
+
+    if overlay:
+        overlay.hide(delay_ms=900)
 
     n = stream.read_available
     if n:
@@ -194,7 +212,7 @@ def handle_one_command(stream, read_frame, wakeword, record_sentence, transcribe
     wakeword.reset()
 
 
-def assistant_loop():
+def assistant_loop(overlay=None):
     import sounddevice as sd
 
     from actions import handle
@@ -213,11 +231,14 @@ def assistant_loop():
             try:
                 handle_one_command(
                     stream, read_frame, wakeword, record_sentence,
-                    transcribe, process, handle, speak,
+                    transcribe, process, handle, speak, overlay=overlay,
                 )
             except Exception:
                 logging.exception("Command error")
                 say("Something went wrong (see mana.log)")
+                if overlay:
+                    overlay.set_status("خطا", "جزئیات در mana.log")
+                    overlay.hide(delay_ms=2000)
             say("Waiting for Hey Jarvis...")
 
 
@@ -225,8 +246,11 @@ def run_assistant():
     global _mutex
     import pystray
 
+    from ui.overlay import get_overlay
+
     _mutex = _ensure_single_instance()
     _ensure_ollama()
+    overlay = get_overlay()
 
     icon = pystray.Icon(
         "mana",
@@ -236,11 +260,15 @@ def run_assistant():
     )
     icon.run_detached()
     try:
-        assistant_loop()
+        assistant_loop(overlay=overlay)
     except KeyboardInterrupt:
         pass
     finally:
         stop.set()
+        try:
+            overlay.close()
+        except Exception:
+            pass
         icon.stop()
 
 
