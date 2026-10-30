@@ -70,8 +70,24 @@ def speakable_battery() -> str:
 
 
 def lock_workstation() -> str:
-    ctypes.windll.user32.LockWorkStation()
-    return "صفحه قفل شد."
+    """
+    Lock the interactive session.
+    Direct LockWorkStation() from some Python hosts silently fails;
+    rundll32 is the reliable path on Windows.
+    """
+    try:
+        subprocess.Popen(
+            ["rundll32.exe", "user32.dll,LockWorkStation"],
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        return "صفحه قفل شد."
+    except Exception:
+        try:
+            if ctypes.windll.user32.LockWorkStation():
+                return "صفحه قفل شد."
+        except Exception:
+            pass
+        return "نتونستم صفحه را قفل کنم."
 
 
 def open_settings(page: str = "") -> str:

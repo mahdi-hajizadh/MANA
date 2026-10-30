@@ -278,7 +278,7 @@ def assistant_loop(overlay=None):
     from brain import process
 
     with sd.InputStream(samplerate=SR, channels=1, dtype="int16", blocksize=FRAME) as stream:
-        say("Ready in tray — say: Hey Jarvis (UI stays hidden until then)")
+        say("Ready in tray — say: Hey Jarvis  یا  هی مانا")
         while not stop.is_set():
             if not wakeword.detect(read_frame(stream)):
                 continue

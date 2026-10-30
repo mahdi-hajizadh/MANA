@@ -11,7 +11,7 @@
 - [x] Jarvis-like OS extras: time/date, battery, lock, settings, type-into-window, web lookup, sleep/shutdown/recycle (confirm)
 
 ## Next (real Jarvis gaps)
-1. **Custom wake «Hey Mana»** — train openWakeWord
+1. **Custom wake «Hey Mana» ONNX** — phrase wake works now («هی مانا»); train openWakeWord in WSL for lower CPU (see `wake_training/README.md`)
 2. **Offline TTS** — Piper behind `speak()`
 3. **Screen awareness** — OCR «این چی نوشته؟» + UI click automation
 4. **Deeper OS** — calendar/email, smarter multi-app workflows, delete-file with confirm

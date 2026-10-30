@@ -9,5 +9,14 @@
   "tts_rate": "-5%",
   "tts_pitch": "+0Hz",
   "wake_model": "hey_jarvis",
-  "wake_threshold": 0.5
+  "wake_threshold": 0.5,
+  "wake_phrase_enabled": true,
+  "wake_phrases": [
+    "hey mana",
+    "هی مانا",
+    "هیمانا",
+    "مانا جان",
+    "یا مانا",
+    "گوش کن مانا"
+  ]
 }

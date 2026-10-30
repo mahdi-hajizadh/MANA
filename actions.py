@@ -197,7 +197,10 @@ def handle(text):
         from system_ops import speakable_battery
         return speakable_battery()
 
-    if any(w in t for w in ("قفل کن", "قفلش کن", "لاک کن", "صفحه رو قفل")):
+    if any(w in t for w in (
+        "قفل کن", "قفلش کن", "لاک کن", "صفحه رو قفل", "صفحه قفل",
+        "قفل صفحه", "سیستم رو قفل", "ویندوز رو قفل",
+    )) or (("قفل" in t) and any(w in t for w in ("صفحه", "سیستم", "ویندوز", "کن"))):
         from system_ops import lock_workstation
         return lock_workstation()
 
