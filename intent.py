@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-# --- Quit Mana (exact / short phrases only; never stem «تمام») ---
+# Match only exact or short quit phrases and avoid stemming the Persian word for "finished".
 QUIT_EXACT = {
     "بستش", "ببندش", "بستشو", "ببندشو", "بسته شو", "ببند",
     "خاموش", "خاموش شو", "خاموش شد", "خاموششو", "خاموششد", "خاموشش", "خاموش بشو",
@@ -149,7 +149,7 @@ def looks_like_action(text: str) -> bool:
     t = normalize(text)
     if any(v in t for v in ACTION_VERBS):
         return True
-    # «کروم» alone after wake often means open
+    # A standalone Chrome mention after the wake word often means open Chrome.
     if any(a in t for a in ACTION_APPS) and any(
         w in t for w in ("باز", "ببند", "بیار", "بزن", "کن")
     ):

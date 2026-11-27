@@ -16,7 +16,7 @@ HOME = Path.home()
 FOLDER_ALIASES = {
     "دسکتاپ": "desktop",
     "دکستاپ": "desktop",
-    "دکستاب": "desktop",  # Whisper often drops the پ
+    "دکستاب": "desktop",  # Whisper often drops the initial consonant in the Persian word for PDF.
     "میز کار": "desktop",
     "صفحه": "desktop",
     "desktop": "desktop",
@@ -35,7 +35,7 @@ FOLDER_ALIASES = {
 
 # Spoken type → real extension
 FILE_TYPE_EXT = {
-    "وورد": ".docx",  # Whisper double-و
+    "وورد": ".docx",  # Whisper sometimes repeats the Persian letter vav.
     "ورد": ".docx",
     "word": ".docx",
     "docx": ".docx",
@@ -320,5 +320,5 @@ def extract_filename_from_persian(text: str) -> str | None:
             if name:
                 return name
 
-    # No explicit name → None (caller will auto-name). Do NOT grab «فایل وورد».
+    # Return None without an explicit name so the caller can supply one. Ignore generic Word-file phrases.
     return None
