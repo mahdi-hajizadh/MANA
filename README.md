@@ -10,7 +10,7 @@ Hey Jarvis → session (keep talking) → STT → brain/tools → TTS
 ```
 
 ## Install
-1. Install **Python 3.11+**, **Ollama**, and optionally **Everything**.
+1. Install **Python 3.12**, **Ollama**, and optionally **Everything**.
 2. Pull models:
    ```bash
    ollama pull partai/dorna-llama3:8b-instruct-q4_0
@@ -20,7 +20,7 @@ Hey Jarvis → session (keep talking) → STT → brain/tools → TTS
 4. Edit `config.json` (Whisper model path, voices, models).
 5. Setup:
    ```bash
-   python -m venv .venv
+   py -3.12 -m venv .venv
    .venv\Scripts\pip install -r requirements.txt
    .venv\Scripts\python main.py
    ```
