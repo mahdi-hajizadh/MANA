@@ -73,7 +73,7 @@ SYSTEM = (
     "Never invent that you completed an action without calling a tool."
 )
 
-# Instant spoken answer — no Ollama wait for «چه کار می‌تونی بکنی»
+# Answer capability questions immediately without waiting for Ollama.
 _CAPABILITIES_FA = (
     "من مانا هستم، دستیار صوتی ویندوزت. "
     "می‌تونم برنامه باز و بسته کنم، صدا و نور صفحه رو تنظیم کنم، "

@@ -140,7 +140,7 @@ def normalize_extension(extension: str | None) -> list[str]:
     raw = extension.strip().lower().replace("٫", ".")
     if raw in EXTENSION_MAP:
         return EXTENSION_MAP[raw]
-    # multi-word keys like پی دی اف may arrive without spaces normalized
+    # Multiword extensions such as PDF may arrive as one normalized word.
     compact = raw.replace(" ", "").replace("\u200c", "")
     for key, exts in EXTENSION_MAP.items():
         if key.replace(" ", "").replace("\u200c", "") == compact:

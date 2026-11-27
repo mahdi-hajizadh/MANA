@@ -29,10 +29,10 @@ def fix_asr(text: str) -> str:
     for bad, good in _FIXES:
         if bad in t:
             t = t.replace(bad, good)
-    # «صفحه رو *فل کن» fuzzy lock intent
+    # Recognize the screen-lock command with a missing consonant.
     if re.search(r"صفحه.{0,8}[غقگ]فل", t) or re.search(r"[غقگ]فل\s*کن", t):
         t = re.sub(r"[غقگ]فل", "قفل", t)
-    # «خ*موش شو»
+    # Recognize the quit phrase with a missing letter.
     if re.search(r"خ\w{0,2}موش", t):
         t = re.sub(r"خ\w{0,2}موش", "خاموش", t)
     return t
