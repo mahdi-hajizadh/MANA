@@ -45,6 +45,13 @@ Say **Hey Jarvis** once, then keep giving Persian commands until you say **خا�
 | Files | Create / open / print + Everything search |
 | System | Apps, volume, brightness, screenshot, web, clipboard, timers, media, windows |
 
+To check or remove login auto-start later, run these from the repository root:
+
+```powershell
+.venv\Scripts\python main.py --startup-status
+.venv\Scripts\python main.py --uninstall-startup
+```
+
 ## Config
 See `config.json`: `ollama_model`, `chat_model`, Whisper path/device, `tts_voice`, wake settings.
 
