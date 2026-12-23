@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.0.0] — 2026-12-23 — Cross-Platform Desktop Release (Windows & Linux)
+
+Complete cross-platform rewrite combining a native **Rust + Tauri v2** desktop shell with a standalone **Python AI sidecar** over versioned NDJSON JSON-RPC 2.0.
+
+### New
+- **Cross-Platform Desktop Shell (`app/`)**: Tauri v2 + React/TypeScript with system tray, liquid-glass Persian RTL overlay (`idle`, `listening`, `thinking`, `speaking`, `confirm`, `error`), Settings window, and first-run **Onboarding Wizard**.
+- **Native OS Integration (`crates/mana-platform`)**: Unified `SystemBackend` implemented with `windows-rs` on Windows (Core Audio, DXVA2, Win32 Clipboard/SendInput, Start Menu apps) and `zbus` D-Bus / PipeWire `wpctl` / `/sys/class/backlight` / `.desktop` parsing on Linux (X11 & Wayland-safe).
+- **Native Rust Fast File Indexer (`mana-platform::indexer`)**: Replaces the third-party Everything SDK on both Windows and Linux with Persian/Arabic normalization (`ي->ی`, `ك->ک`) and Persian extension aliases.
+- **Low-CPU Audio Engine (`crates/mana-audio`)**: 16 kHz mono capture (`cpal` feature-gated with Linux PipeWire/ALSA subprocess fallback), energy/ZCR VAD, pre-roll ring buffer, and `ort` ONNX wake-word interface.
+- **Standalone Python AI Sidecar (`sidecar/`)**: OS-agnostic JSON-RPC 2.0 engine (`crates/mana-protocol`, JSON Schema) with hardware auto-detection (CUDA/CPU), `faster-whisper` STT, **default offline Piper TTS**, pluggable **Ollama + OpenAI-compatible HTTP LLM** providers, Persian intent router, reminders, and UTF-8 safe stdio on Windows & Linux.
+- **Resumable Model Manager**: HTTP `Range` pause/resume downloader with SHA-256 verification for `faster-whisper`, Piper Persian voice, and `hey_mana.onnx` models.
+- **Automated Cross-Platform Installers & CI**: `.github/workflows/v1-ci.yml` (7/7 green across Ubuntu & Windows) and `.github/workflows/v1-release.yml` producing `.msi` + `.exe` (Windows) and `.deb` + `.AppImage` (Linux), plus PyInstaller bootstrap bundling (`packaging/sidecar_entry.py`, `packaging/build_sidecar.py`).
+- **Commercial-Safe Licensing (`docs/LICENSES.md`)**: Removed `Everything64.dll` and switched default TTS from online `edge-tts` to offline Piper TTS (`edge-tts` kept strictly optional & disabled by default).
+- **Verification**: 298 automated tests passing (Rust workspace: 52, Tauri + live Rust↔Python `e2e_sidecar`: 10, Python sidecar: 41, legacy v0.4.0 regression suite: 195) with zero clippy warnings.
+
 ## [0.4.0] — 2026-12-23 — Hardening, Packaging & Windows Installer
 
 Major reliability, safety, packaging, and test-coverage release.

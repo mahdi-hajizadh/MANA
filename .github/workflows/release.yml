@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v0.*"
   workflow_dispatch:
     inputs:
       version:
@@ -96,7 +96,7 @@ jobs:
             dist/Mana-v${{ env.VERSION }}-windows-x64.zip
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v0.')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
