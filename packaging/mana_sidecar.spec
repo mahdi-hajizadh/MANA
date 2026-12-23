@@ -18,7 +18,7 @@ SPEC_DIR = Path(SPECPATH).resolve()
 ROOT = SPEC_DIR.parent
 SIDECAR_ROOT = ROOT / "sidecar"
 SIDECAR_PKG_DIR = SIDECAR_ROOT / "mana_sidecar"
-ENTRYPOINT = SIDECAR_PKG_DIR / "__main__.py"
+ENTRYPOINT = SPEC_DIR / "sidecar_entry.py"
 
 datas = []
 binaries = []

@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC_PATH = ROOT / "packaging" / "mana_sidecar.spec"
+BOOTSTRAP_ENTRY = ROOT / "packaging" / "sidecar_entry.py"
 SIDECAR_ENTRY = ROOT / "sidecar" / "mana_sidecar" / "__main__.py"
 BINARIES_DIR = ROOT / "app" / "src-tauri" / "binaries"
 DEFAULT_DIST_DIR = ROOT / "dist" / "sidecar"
@@ -114,6 +115,7 @@ def run_check(target_triple: str, python_exe: str, strict: bool) -> int:
     print(f"Repository root : {ROOT}")
     print(f"Target triple   : {target_triple}")
     print(f"Spec file       : {SPEC_PATH} ({'OK' if SPEC_PATH.is_file() else 'MISSING'})")
+    print(f"Bootstrap entry : {BOOTSTRAP_ENTRY} ({'OK' if BOOTSTRAP_ENTRY.is_file() else 'MISSING'})")
     print(f"Sidecar entry   : {SIDECAR_ENTRY} ({'OK' if SIDECAR_ENTRY.is_file() else 'NOT FOUND'})")
     print(f"Output binary   : {dest_path}")
     print(f"Binaries dir    : {BINARIES_DIR} ({'exists' if BINARIES_DIR.is_dir() else 'will be created'})")
@@ -125,6 +127,8 @@ def run_check(target_triple: str, python_exe: str, strict: bool) -> int:
     errors = []
     if not SPEC_PATH.is_file():
         errors.append(f"Missing PyInstaller spec file: {SPEC_PATH}")
+    if not BOOTSTRAP_ENTRY.is_file():
+        errors.append(f"Missing PyInstaller bootstrap entrypoint: {BOOTSTRAP_ENTRY}")
     if not target_triple:
         errors.append("Failed to determine Rust target triple")
     if strict and not SIDECAR_ENTRY.is_file():
@@ -155,6 +159,8 @@ def build_sidecar(
     """Run PyInstaller and copy the standalone binary for Tauri externalBin."""
     if not SPEC_PATH.is_file():
         raise FileNotFoundError(f"PyInstaller spec file not found: {SPEC_PATH}")
+    if not BOOTSTRAP_ENTRY.is_file():
+        raise FileNotFoundError(f"PyInstaller bootstrap entrypoint not found: {BOOTSTRAP_ENTRY}")
     if not SIDECAR_ENTRY.is_file():
         raise FileNotFoundError(
             f"Sidecar entrypoint not found: {SIDECAR_ENTRY}. "
