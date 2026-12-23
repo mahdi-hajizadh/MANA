@@ -88,18 +88,33 @@ def normalize(text: str) -> str:
     return t.strip("۔.!?؟،, ").strip()
 
 
+def _contains_phrase(t: str, phrase: str) -> bool:
+    """Match a word or multi-word phrase on Unicode word boundaries."""
+    pattern = re.escape(phrase).replace(r"\ ", r"[\s\u200c]+")
+    return bool(re.search(rf"(?<!\w){pattern}(?!\w)", t))
+
+
+_YES_PHRASES = (
+    "بله", "آره", "آری", "بلی", "باشه", "حتما", "انجام بده", "مطمئنم",
+    "yes", "ok", "okay",
+)
+_NO_PHRASES = (
+    "نه", "نخیر", "لغو", "بیخیال", "نکن", "صرف نظر", "no",
+)
+
+
 def is_yes(text: str) -> bool:
     t = normalize(text)
     if t in YES:
         return True
-    return any(p in t for p in ("بله", "آره", "باشه", "حتما", "انجام بده", "yes", "ok"))
+    return any(_contains_phrase(t, p) for p in _YES_PHRASES)
 
 
 def is_no(text: str) -> bool:
     t = normalize(text)
     if t in NO:
         return True
-    return any(p in t for p in ("نه", "نخیر", "لغو", "بیخیال", "نکن", "no"))
+    return any(_contains_phrase(t, p) for p in _NO_PHRASES)
 
 
 def wants_quit(text: str) -> bool:
@@ -114,7 +129,7 @@ def wants_quit(text: str) -> bool:
         return True
     if len(t) <= 16 and any(p in t for p in QUIT_PHRASES):
         return True
-    if compact in ("چاربیس", "خداحافط", "خداحافظ"):
+    if compact in ("خداحافط", "خداحافظ"):
         return True
     return False
 

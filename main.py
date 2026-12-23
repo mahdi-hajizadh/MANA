@@ -1,27 +1,45 @@
 import argparse
 import ctypes
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import subprocess
 import sys
 import threading
 import time
 
-os.chdir(os.path.dirname(os.path.abspath(__file__)))
-ROOT = os.path.dirname(os.path.abspath(__file__))
+import paths
 
-logging.basicConfig(
-    filename="mana.log",
-    level=logging.INFO,
-    format="%(asctime)s %(message)s",
-    encoding="utf-8",
-)
+ROOT = str(paths.app_dir())
 
 _mutex = None
 stop = threading.Event()
 
 # After wake, keep listening this long for the next utterance (no re-wake)
 SESSION_LISTEN_TIMEOUT = 120.0
+
+
+def setup_logging(log_path: str | None = None) -> RotatingFileHandler:
+    """Configure rotating file logging (2 MB max, 3 backups)."""
+    path = os.path.abspath(log_path or str(paths.log_path()))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+    for existing in root_logger.handlers:
+        if (
+            isinstance(existing, RotatingFileHandler)
+            and os.path.abspath(getattr(existing, "baseFilename", "")) == path
+        ):
+            return existing
+    handler = RotatingFileHandler(
+        path,
+        maxBytes=2 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
+    )
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    root_logger.addHandler(handler)
+    return handler
 
 
 def _parse_args(argv=None):
@@ -66,6 +84,8 @@ def _handle_startup_cli(args):
 
 
 def _ensure_single_instance():
+    if not hasattr(ctypes, "WinDLL"):
+        return None
     ERROR_ALREADY_EXISTS = 183
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
@@ -91,11 +111,14 @@ def _ensure_ollama():
     if not exe:
         logging.warning("Ollama not running and 'ollama' not on PATH")
         return
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+        subprocess, "DETACHED_PROCESS", 0
+    )
     try:
         subprocess.Popen(
             [exe, "serve"],
             cwd=ROOT,
-            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
+            creationflags=creationflags,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -241,7 +264,7 @@ def _run_utterance(stream, read_frame, wakeword, record_sentence, transcribe,
 def run_conversation_session(stream, read_frame, wakeword, record_sentence,
                              transcribe, process, handle, speak, overlay=None):
     """
-    After Hey Jarvis: keep taking commands until «خاموش شو» / «بسته شو»
+    After Hey Mana: keep taking commands until «خاموش شو» / «بسته شو»
     or the process stop event. No need to say the wake word again.
     """
     # First turn after wake — short wait + beep
@@ -310,12 +333,15 @@ def assistant_loop(overlay=None):
                     overlay.hide(delay_ms=600)
                 except Exception:
                     pass
-            say("Waiting for Hey Jarvis...")
+            say("Waiting for Hey Mana...")
 
 
 def run_assistant():
     global _mutex
     import pystray
+
+    os.chdir(str(paths.app_dir()))
+    setup_logging()
 
     # Import heavy deps before opening the UI, so a missing package fails cleanly
     from actions import handle  # noqa: F401
@@ -331,7 +357,7 @@ def run_assistant():
     warm_stt()
     warm_tts()
     warm_brain()
-    # Do NOT show overlay until the user says Hey Jarvis
+    # Do NOT show overlay until the user says Hey Mana
 
     icon = pystray.Icon(
         "mana",
@@ -354,6 +380,7 @@ def run_assistant():
 
 
 def main(argv=None):
+    setup_logging()
     args = _parse_args(argv)
     code = _handle_startup_cli(args)
     if code is not None:

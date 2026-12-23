@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Syntax check (py_compile)
+        run: |
+          python -c "import pathlib, py_compile; skip={'.venv','.pytest_cache','__pycache__','experiments'}; files=[str(p) for p in sorted(pathlib.Path('.').rglob('*.py')) if not any(s in p.parts for s in skip)]; [py_compile.compile(f, doraise=True) for f in files]; print(f'Compiled {len(files)} files')"
+
+      - name: Run tests
+        run: pytest -v
+
+  build-overlay:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build WPF overlay
+        run: dotnet build overlay_wpf/Mana.Overlay.csproj -c Release

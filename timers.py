@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from dataclasses import dataclass
@@ -24,7 +25,7 @@ def _speak_later(message: str):
         from audio.tts import speak
         speak(message)
     except Exception:
-        pass
+        logging.exception("Timer TTS playback failed")
 
 
 def set_timer(seconds: float, message: str = "زمان‌سنج تمام شد", label: str = "") -> str:

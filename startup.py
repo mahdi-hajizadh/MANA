@@ -3,7 +3,10 @@
 import os
 import sys
 
+import paths
+
 SHORTCUT_NAME = "Mana.lnk"
+VBS_NAME = "Mana.vbs"
 
 
 def _project_dir():
@@ -31,7 +34,11 @@ def _pythonw_path():
 
 
 def is_installed():
-    return os.path.isfile(_shortcut_path())
+    startup = _startup_dir()
+    return any(
+        os.path.isfile(os.path.join(startup, name))
+        for name in (SHORTCUT_NAME, VBS_NAME)
+    )
 
 
 def install():
@@ -42,17 +49,24 @@ def install():
         # Fallback without pywin32: write a tiny .vbs launcher into Startup
         return _install_vbs()
 
-    project = _project_dir()
-    target = _pythonw_path()
-    script = os.path.join(project, "main.py")
     path = _shortcut_path()
     os.makedirs(_startup_dir(), exist_ok=True)
+
+    if paths.is_frozen():
+        target = sys.executable
+        arguments = ""
+        working_dir = str(paths.app_dir())
+    else:
+        working_dir = _project_dir()
+        target = _pythonw_path()
+        script = os.path.join(working_dir, "main.py")
+        arguments = f'"{script}"'
 
     shell = win32com.client.Dispatch("WScript.Shell")
     shortcut = shell.CreateShortCut(path)
     shortcut.Targetpath = target
-    shortcut.Arguments = f'"{script}"'
-    shortcut.WorkingDirectory = project
+    shortcut.Arguments = arguments
+    shortcut.WorkingDirectory = working_dir
     shortcut.IconLocation = target
     shortcut.Description = "Mana voice assistant — always listening"
     shortcut.save()
@@ -61,17 +75,23 @@ def install():
 
 def _install_vbs():
     """No-console launcher via VBScript (no pywin32 required)."""
-    project = _project_dir()
-    pythonw = _pythonw_path()
-    script = os.path.join(project, "main.py")
-    vbs_path = os.path.join(_startup_dir(), "Mana.vbs")
+    vbs_path = os.path.join(_startup_dir(), VBS_NAME)
     os.makedirs(_startup_dir(), exist_ok=True)
 
     # 0 = hidden window
+    if paths.is_frozen():
+        working_dir = str(paths.app_dir())
+        run_cmd = f'"""{sys.executable}"""'
+    else:
+        working_dir = _project_dir()
+        pythonw = _pythonw_path()
+        script = os.path.join(working_dir, "main.py")
+        run_cmd = f'"""{pythonw}"" ""{script}"""'
+
     content = (
         'Set sh = CreateObject("WScript.Shell")\r\n'
-        f'sh.CurrentDirectory = "{project}"\r\n'
-        f'sh.Run """{pythonw}"" ""{script}""", 0, False\r\n'
+        f'sh.CurrentDirectory = "{working_dir}"\r\n'
+        f'sh.Run {run_cmd}, 0, False\r\n'
     )
     with open(vbs_path, "w", encoding="ascii", errors="replace") as f:
         f.write(content)
@@ -80,7 +100,7 @@ def _install_vbs():
 
 def uninstall():
     removed = []
-    for name in (SHORTCUT_NAME, "Mana.vbs"):
+    for name in (SHORTCUT_NAME, VBS_NAME):
         path = os.path.join(_startup_dir(), name)
         if os.path.isfile(path):
             os.remove(path)

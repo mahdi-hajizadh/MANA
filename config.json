@@ -1,13 +1,19 @@
 {
   "ollama_model": "qwen3:8b",
   "chat_model": "partai/dorna-llama3:8b-instruct-q4_0",
-  "whisper_model_path": "D:\\python\\models\\large-v3",
+  "whisper_model_path": "large-v3",
   "whisper_device": "cuda",
   "whisper_compute_type": "float16",
+  "wake_whisper_model": "tiny.en",
+  "wake_whisper_device": "cpu",
+  "wake_whisper_compute_type": "int8",
   "whisper_prompt": " صفحه رو قفل کن. خاموش شو. بسته شو. کروم رو باز کن. صدا رو کم کن. یه فایل بساز اسمش notes. بازش کن. بس کن. تایمر پنج دقیقه.",
   "tts_voice": "fa-IR-DilaraNeural",
   "tts_rate": "-5%",
   "tts_pitch": "+0Hz",
+  "tts_engine": "edge",
+  "piper_bin": "",
+  "piper_model": "",
   "wake_model": "hey_jarvis",
   "wake_threshold": 0.5,
   "wake_phrase_enabled": true,
@@ -15,7 +21,7 @@
     "hey mana",
     "hey manna",
     "hey man a",
-    "a mana",
-    "he mana"
+    "he mana",
+    "hay mana"
   ]
 }

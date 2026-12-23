@@ -16,7 +16,7 @@ HOME = Path.home()
 FOLDER_ALIASES = {
     "دسکتاپ": "desktop",
     "دکستاپ": "desktop",
-    "دکستاب": "desktop",  # Whisper often drops the initial consonant in the Persian word for PDF.
+    "دکستاب": "desktop",  # Whisper often drops the Persian letter pe.
     "میز کار": "desktop",
     "صفحه": "desktop",
     "desktop": "desktop",
@@ -49,6 +49,7 @@ FILE_TYPE_EXT = {
     "pdf": ".pdf",
     "پاورپوینت": ".pptx",
     "powerpoint": ".pptx",
+    "pptx": ".pptx",
     "متن": ".txt",
     "txt": ".txt",
     "text": ".txt",
@@ -67,6 +68,8 @@ NAME_NOISE = {
 
 def _known_folder(csidl: int) -> Path | None:
     """Resolve real Desktop/Documents (OneDrive-aware) via Windows shell."""
+    if not hasattr(ctypes, "windll"):
+        return None
     buf = ctypes.create_unicode_buffer(260)
     # SHGetFolderPathW
     if ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, buf) == 0:
@@ -211,15 +214,202 @@ def _write_minimal_xlsx(path: Path) -> None:
         z.writestr("xl/worksheets/sheet1.xml", sheet)
 
 
+def _write_minimal_pdf(path: Path, content: str = "") -> None:
+    """Write a valid minimal PDF 1.4 file (ASCII-safe text or blank page)."""
+    stream_data = b""
+    text = (content or "").replace("\r\n", "\n").replace("\r", "\n")
+    if text and text.isascii():
+        lines = []
+        for raw_line in text.split("\n"):
+            cleaned = "".join(
+                "    " if ch == "\t" else ch
+                for ch in raw_line
+                if ch == "\t" or 0x20 <= ord(ch) <= 0x7E
+            )
+            escaped = (
+                cleaned.replace("\\", "\\\\")
+                .replace("(", "\\(")
+                .replace(")", "\\)")
+            )
+            lines.append(escaped)
+        if any(line.strip() for line in lines):
+            ops = ["BT", "/F1 12 Tf", "72 720 Td", "16 TL"]
+            for idx, line in enumerate(lines):
+                if idx > 0:
+                    ops.append("T*")
+                ops.append(f"({line}) Tj")
+            ops.append("ET")
+            stream_data = "\n".join(ops).encode("ascii")
+
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        f"<< /Length {len(stream_data)} >>\nstream\n".encode("ascii")
+        + stream_data
+        + b"\nendstream",
+    ]
+
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = []
+    for idx, obj in enumerate(objects, start=1):
+        offsets.append(len(buf))
+        buf.extend(f"{idx} 0 obj\n".encode("ascii"))
+        buf.extend(obj)
+        buf.extend(b"\nendobj\n")
+
+    xref_offset = len(buf)
+    buf.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
+    buf.extend(b"0000000000 65535 f \n")
+    for off in offsets:
+        buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+
+    buf.extend(
+        (
+            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{xref_offset}\n%%EOF\n"
+        ).encode("ascii")
+    )
+    path.write_bytes(bytes(buf))
+
+
+def _write_minimal_pptx(path: Path) -> None:
+    """Write a valid minimal OpenXML presentation PowerPoint can open."""
+    content_types = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+  <Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>
+  <Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>
+  <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+</Types>
+"""
+    rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+</Relationships>
+"""
+    presentation = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+ xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+ xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:sldMasterIdLst>
+    <p:sldMasterId id="2147483648" r:id="rId1"/>
+  </p:sldMasterIdLst>
+  <p:sldIdLst>
+    <p:sldId id="256" r:id="rId2"/>
+  </p:sldIdLst>
+  <p:sldSz cx="9144000" cy="6858000" type="screen4x3"/>
+  <p:notesSz cx="6858000" cy="9144000"/>
+</p:presentation>
+"""
+    pres_rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>
+"""
+    slide1 = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+ xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+ xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr>
+        <p:cNvPr id="1" name=""/>
+        <p:cNvGrpSpPr/>
+        <p:nvPr/>
+      </p:nvGrpSpPr>
+      <p:grpSpPr/>
+    </p:spTree>
+  </p:cSld>
+  <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
+</p:sld>
+"""
+    slide1_rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+</Relationships>
+"""
+    slide_layout1 = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+ xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+ xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+ type="blank" preserve="1">
+  <p:cSld name="Blank">
+    <p:spTree>
+      <p:nvGrpSpPr>
+        <p:cNvPr id="1" name=""/>
+        <p:cNvGrpSpPr/>
+        <p:nvPr/>
+      </p:nvGrpSpPr>
+      <p:grpSpPr/>
+    </p:spTree>
+  </p:cSld>
+  <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
+</p:sldLayout>
+"""
+    slide_layout1_rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+</Relationships>
+"""
+    slide_master1 = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+ xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+ xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr>
+        <p:cNvPr id="1" name=""/>
+        <p:cNvGrpSpPr/>
+        <p:nvPr/>
+      </p:nvGrpSpPr>
+      <p:grpSpPr/>
+    </p:spTree>
+  </p:cSld>
+  <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
+  <p:sldLayoutIdLst>
+    <p:sldLayoutId id="2147483649" r:id="rId1"/>
+  </p:sldLayoutIdLst>
+</p:sldMaster>
+"""
+    slide_master1_rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+</Relationships>
+"""
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", content_types)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("ppt/presentation.xml", presentation)
+        z.writestr("ppt/_rels/presentation.xml.rels", pres_rels)
+        z.writestr("ppt/slides/slide1.xml", slide1)
+        z.writestr("ppt/slides/_rels/slide1.xml.rels", slide1_rels)
+        z.writestr("ppt/slideLayouts/slideLayout1.xml", slide_layout1)
+        z.writestr("ppt/slideLayouts/_rels/slideLayout1.xml.rels", slide_layout1_rels)
+        z.writestr("ppt/slideMasters/slideMaster1.xml", slide_master1)
+        z.writestr("ppt/slideMasters/_rels/slideMaster1.xml.rels", slide_master1_rels)
+
+
 def create_file(name: str, content: str = "", folder: str = "desktop",
                 open_after: bool = True, file_type: str = "") -> str:
     """Create a file with the right Office type and folder."""
+    raw_name = _safe_name(name)
+    orig_ext = Path(raw_name).suffix.lower()
     name = clean_create_name(name)
     if not name:
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         name = f"Mana_{stamp}"
 
-    wanted = detect_file_type(file_type) or detect_file_type(name)
+    wanted = (
+        detect_file_type(file_type)
+        or detect_file_type(raw_name)
+        or (orig_ext if orig_ext else "")
+    )
     ext = Path(name).suffix.lower()
     if wanted:
         name = str(Path(name).with_suffix(wanted)) if ext else name + wanted
@@ -236,8 +426,10 @@ def create_file(name: str, content: str = "", folder: str = "desktop",
         _write_minimal_docx(dest, content or "")
     elif ext == ".xlsx":
         _write_minimal_xlsx(dest)
-    elif ext in {".pptx", ".pdf"}:
-        dest.write_bytes(b"")
+    elif ext == ".pptx":
+        _write_minimal_pptx(dest)
+    elif ext == ".pdf":
+        _write_minimal_pdf(dest, content or "")
     else:
         dest.write_text(content or "", encoding="utf-8")
 

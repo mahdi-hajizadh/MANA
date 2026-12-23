@@ -10,10 +10,12 @@ public partial class MainWindow : Window
 {
     private readonly DispatcherTimer _hideTimer = new();
     private CancellationTokenSource? _stdinCts;
+    private bool _isHiding;
 
     public MainWindow()
     {
         InitializeComponent();
+        Closed += Window_Closed;
         _hideTimer.Tick += (_, _) =>
         {
             _hideTimer.Stop();
@@ -26,8 +28,32 @@ public partial class MainWindow : Window
         PositionTopCenter();
         Hide();
         Opacity = 0;
-        _stdinCts = new CancellationTokenSource();
-        _ = Task.Run(() => ReadStdinLoop(_stdinCts.Token));
+        var cts = new CancellationTokenSource();
+        _stdinCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await ReadStdinLoop(cts.Token);
+            }
+            finally
+            {
+                cts.Dispose();
+            }
+        });
+    }
+
+    private void Window_Closed(object? sender, EventArgs e)
+    {
+        _hideTimer.Stop();
+        try
+        {
+            _stdinCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        _stdinCts = null;
     }
 
     private void PositionTopCenter()
@@ -62,7 +88,10 @@ public partial class MainWindow : Window
         }
         finally
         {
-            Dispatcher.Invoke(() => Application.Current.Shutdown());
+            if (!ct.IsCancellationRequested && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+            {
+                Dispatcher.Invoke(() => Application.Current?.Shutdown());
+            }
         }
     }
 
@@ -114,8 +143,10 @@ public partial class MainWindow : Window
     private void PlayShow()
     {
         _hideTimer.Stop();
+        _isHiding = false;
+        var hide = (Storyboard)FindResource("HideStory");
+        hide.Stop(this);
         Show();
-        Activate();
         PositionTopCenter();
         var show = (Storyboard)FindResource("ShowStory");
         show.Begin(this);
@@ -137,14 +168,18 @@ public partial class MainWindow : Window
 
     private void PlayHide()
     {
+        _isHiding = true;
         var pulse = (Storyboard)FindResource("PulseStory");
         pulse.Stop(this);
         var hide = (Storyboard)FindResource("HideStory");
-        hide.Begin(this);
+        hide.Begin(this, true);
     }
 
     private void HideStory_Completed(object? sender, EventArgs e)
     {
+        if (!_isHiding)
+            return;
+        _isHiding = false;
         Hide();
         Opacity = 0;
     }

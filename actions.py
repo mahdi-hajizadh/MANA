@@ -6,9 +6,20 @@ import subprocess
 import urllib.parse
 import webbrowser
 
-from PIL import ImageGrab
-from pycaw.utils import AudioUtilities
-import screen_brightness_control as sbc
+try:
+    from PIL import ImageGrab
+except Exception:
+    ImageGrab = None
+
+try:
+    from pycaw.utils import AudioUtilities
+except Exception:
+    AudioUtilities = None
+
+try:
+    import screen_brightness_control as sbc
+except Exception:
+    sbc = None
 
 from files import (
     create_file,
@@ -16,17 +27,18 @@ from files import (
     find_file,
     open_folder,
     open_path,
-    print_file,
 )
 from installed_apps import find_app, launch
+from memory import MEM
 
 VK_VOLUME_MUTE = 0xAD
 KEYEVENTF_KEYUP = 0x0002
 
-try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
-except Exception:
-    pass
+if hasattr(ctypes, "windll"):
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        pass
 
 SCREENSHOT_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "Mana")
 
@@ -68,12 +80,16 @@ NUMBER_WORDS = {
 
 
 def press_key(vk, times=1):
+    if not hasattr(ctypes, "windll"):
+        return
     for _ in range(times):
         ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
         ctypes.windll.user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
 
 
 def take_screenshot():
+    if ImageGrab is None:
+        raise RuntimeError("ImageGrab is not available on this platform.")
     os.makedirs(SCREENSHOT_DIR, exist_ok=True)
     name = datetime.datetime.now().strftime("screenshot_%Y%m%d_%H%M%S.png")
     path = os.path.join(SCREENSHOT_DIR, name)
@@ -93,15 +109,18 @@ def normalize(text):
 
 
 def open_target(target):
-    subprocess.Popen(["cmd", "/c", "start", "", target],
-                     creationflags=subprocess.CREATE_NO_WINDOW)
+    if str(target).strip().lower().startswith(("http://", "https://")):
+        webbrowser.open(target)
+    else:
+        os.startfile(target)
 
 
 def close_app(processes):
     closed = False
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     for p in processes:
         r = subprocess.run(["taskkill", "/IM", p], capture_output=True,
-                           creationflags=subprocess.CREATE_NO_WINDOW)
+                           creationflags=flags)
         closed = closed or r.returncode == 0
     return closed
 
@@ -144,19 +163,27 @@ def extract_number(t):
 
 
 def get_brightness():
+    if sbc is None:
+        raise RuntimeError("screen_brightness_control is not available on this platform.")
     levels = sbc.get_brightness()
     return levels[0] if levels else 50
 
 
 def set_brightness(percent):
+    if sbc is None:
+        raise RuntimeError("screen_brightness_control is not available on this platform.")
     sbc.set_brightness(max(0, min(100, int(percent))))
 
 
 def get_volume():
+    if AudioUtilities is None:
+        raise RuntimeError("pycaw is not available on this platform.")
     return AudioUtilities.GetSpeakers().volume_percent
 
 
 def set_volume(percent):
+    if AudioUtilities is None:
+        raise RuntimeError("pycaw is not available on this platform.")
     AudioUtilities.GetSpeakers().volume_percent = max(0, min(100, float(percent)))
 
 
@@ -228,11 +255,14 @@ def handle(text):
         n = extract_number(t)
         seconds = 60
         if n is not None:
-            seconds = n * 60 if ("دقیقه" in t or n <= 180) and "ثانیه" not in t else n
             if "ثانیه" in t:
                 seconds = n
+            elif "ساعت" in t:
+                seconds = n * 3600
             elif "دقیقه" in t:
                 seconds = n * 60
+            else:
+                seconds = n * 60 if n <= 60 else n
         return set_timer(seconds, message="زمان‌سنج تمام شد")
 
     if any(w in t for w in ("پخش", "pause", "موزیک", "آهنگ")) and any(
@@ -286,6 +316,7 @@ def handle(text):
         folder = _detect_folder(t)
         ftype = detect_file_type(t)
         path = create_file(name, folder=folder, open_after=True, file_type=ftype or t)
+        MEM.set_focus("file", path)
         from pathlib import Path as _P
         return f"چشم، فایل {_P(path).name} ساخته شد."
 
@@ -295,9 +326,30 @@ def handle(text):
             return "بگو کدام فایل را پرینت کنم."
         found = find_file(name)
         if not found:
-            return f"فایل {name} را پیدا نکردم."
-        print_file(found)
-        return f"چشم، {found.name} به پرینتر فرستاده شد."
+            from everything_search import (
+                EverythingError,
+                format_hits_fa,
+                search as everything_search,
+            )
+            try:
+                hits = everything_search(name, max_results=5)
+            except EverythingError:
+                return f"فایل {name} را پیدا نکردم."
+            if not hits:
+                return f"فایل {name} را پیدا نکردم."
+            if len(hits) > 1:
+                paths = [h.full_path for h in hits]
+                MEM.set_focus("file", paths[0], hits=paths)
+                return format_hits_fa(hits) + " کدوم را می‌خواهی؟ بگو اولی، دومی، …"
+            from pathlib import Path as _P
+            found = _P(hits[0].full_path)
+        MEM.set_focus("file", str(found), hits=(MEM.focus.extra or {}).get("hits") or [])
+        MEM.set_pending(
+            "print_file_tool",
+            {"name": str(found), "copies": 1, "index": 0},
+            f"پرینت {found.name} به تعداد 1",
+        )
+        return f"مطمئنی؟ پرینت {found.name} به تعداد 1. بگو بله یا نه."
 
     if open_file_intent:
         name = extract_filename_from_persian(t)
@@ -305,17 +357,20 @@ def handle(text):
             found = find_file(name)
             if found:
                 open_path(found)
+                MEM.set_focus("file", str(found), hits=(MEM.focus.extra or {}).get("hits") or [])
                 return f"چشم، {found.name} باز شد."
             return f"فایل {name} را پیدا نکردم."
 
     if any(w in t for w in ["پوشه", "فولدر"]) and any(w in words for w in OPEN_WORDS):
         folder = _detect_folder(t)
-        open_folder(folder)
+        path = open_folder(folder)
+        MEM.set_focus("folder", path or folder)
         return "پوشه باز شد."
 
     if "صدا" in t:
         if any(w in t for w in ["بی صدا", "میوت", "قطع"]):
             press_key(VK_VOLUME_MUTE)
+            MEM.set_focus("volume", "0")
             return "صدا قطع شد."
 
         n = extract_number(t)
@@ -326,11 +381,13 @@ def handle(text):
             step = n if n is not None else 10
             new = max(0, min(100, get_volume() + (step if more else -step)))
             set_volume(new)
+            MEM.set_focus("volume", str(round(new)))
             return f"صدا روی {round(new)} درصد تنظیم شد."
 
         if n is not None:
             p = max(0, min(100, n))
             set_volume(p)
+            MEM.set_focus("volume", str(p))
             return f"صدا روی {p} درصد تنظیم شد."
 
     if "روشنایی" in t or "نور" in t:
@@ -343,11 +400,13 @@ def handle(text):
                 step = n if n is not None else 10
                 new = max(0, min(100, get_brightness() + (step if more else -step)))
                 set_brightness(new)
+                MEM.set_focus("brightness", str(round(new)))
                 return f"روشنایی روی {round(new)} درصد تنظیم شد."
 
             if n is not None:
                 p = max(0, min(100, n))
                 set_brightness(p)
+                MEM.set_focus("brightness", str(p))
                 return f"روشنایی روی {p} درصد تنظیم شد."
         except Exception:
             return "روشنایی این صفحه قابل تنظیم نیست."
@@ -360,6 +419,7 @@ def handle(text):
         query = extract_query(t)
         if query:
             google(query, lucky=True)
+            MEM.set_focus("website", query)
             return f"سایت {query} باز می‌شود."
 
     if "جستجو" in words or "سرچ" in words:
@@ -372,19 +432,21 @@ def handle(text):
         for names, procs in CLOSE_APPS:
             if any(n in t for n in names):
                 label = _english_label(names)
-                if close_app(procs):
-                    return f"چشم، {label} بسته شد."
-                return f"{label} باز نیست."
+                MEM.set_pending("close_app_tool", {"name": label}, f"بستن {label}")
+                return f"مطمئنی؟ بستن {label}. بگو بله یا نه."
 
     if any(w in words for w in OPEN_WORDS):
         found = find_app(t)
         if found:
             spoken, app_id = found
             launch(app_id)
+            MEM.set_focus("app", spoken)
             return f"چشم، {spoken} باز شد."
         for names, url in OPEN_SHORTCUTS:
             if any(n in t for n in names):
+                label = _english_label(names)
                 open_target(url)
-                return f"چشم، {_english_label(names)} باز شد."
+                MEM.set_focus("website", label)
+                return f"چشم، {label} باز شد."
 
     return None

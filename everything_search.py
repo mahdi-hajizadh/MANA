@@ -5,8 +5,10 @@ from __future__ import annotations
 import ctypes
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import paths
 
 # Error codes from Everything SDK
 EVERYTHING_OK = 0
@@ -49,7 +51,7 @@ EXCLUDE_PARTS = (
     "\\$recycle.bin\\",
 )
 
-DLL_PATH = Path(__file__).resolve().parent / "Everything64.dll"
+DLL_PATH = paths.resource_path("Everything64.dll")
 
 # Persian reply when Everything is not running (spoken aloud)
 NOT_RUNNING_FA = (
@@ -83,11 +85,12 @@ def _load_dll():
     global _dll
     if _dll is not None:
         return _dll
-    if not DLL_PATH.is_file():
+    dll_path = paths.resource_path("Everything64.dll")
+    if not dll_path.is_file():
         raise EverythingError(
-            f"فایل Everything64.dll کنار پروژه پیدا نشد ({DLL_PATH.name})."
+            f"فایل Everything64.dll کنار پروژه پیدا نشد ({dll_path.name})."
         )
-    dll = ctypes.WinDLL(str(DLL_PATH))
+    dll = ctypes.WinDLL(str(dll_path))
     # Prototypes (Unicode entry points)
     dll.Everything_SetSearchW.argtypes = [ctypes.c_wchar_p]
     dll.Everything_SetSearchW.restype = None
@@ -119,11 +122,11 @@ def _load_dll():
 
 def _filetime_to_dt(ft: int) -> datetime | None:
     # Windows FILETIME: 100ns since 1601-01-01 UTC
-    if not ft:
+    if not ft or ft <= 0:
         return None
     try:
         epoch = datetime(1601, 1, 1, tzinfo=timezone.utc)
-        return epoch.fromtimestamp(ft / 10_000_000, tz=timezone.utc).astimezone()
+        return (epoch + timedelta(microseconds=ft // 10)).astimezone()
     except Exception:
         return None
 

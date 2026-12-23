@@ -1,8 +1,16 @@
+import threading
 import time
 from collections import deque
 
-import numpy as np
-from openwakeword import VAD
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+try:
+    from openwakeword import VAD
+except ImportError:
+    VAD = None
 
 SR = 16000
 FRAME = 1280                # 80 ms
@@ -12,7 +20,18 @@ SILENCE_END = 0.9           # this much silence ends the utterance
 START_TIMEOUT = 5.0         # wait this long after wake before giving up
 MAX_SECONDS = 15
 
-_vad = VAD()
+_vad = None
+_vad_lock = threading.Lock()
+
+
+def _get_vad():
+    global _vad
+    with _vad_lock:
+        if _vad is None:
+            if VAD is None:
+                raise RuntimeError("openwakeword is not installed")
+            _vad = VAD()
+        return _vad
 
 
 def read_frame(stream):
@@ -27,7 +46,8 @@ def record_sentence(stream, start_timeout: float | None = None):
     Use a large value in conversation session so they need not re-wake.
     """
     wait = START_TIMEOUT if start_timeout is None else float(start_timeout)
-    _vad.reset_states()
+    vad = _get_vad()
+    vad.reset_states()
     preroll = deque(maxlen=4)       # keep a few frames so the first word is not cut
     frames = []
     started = False
@@ -36,7 +56,7 @@ def record_sentence(stream, start_timeout: float | None = None):
 
     while True:
         frame = read_frame(stream)
-        speech = _vad.predict(frame, frame_size=640) > SPEECH_THRESHOLD
+        speech = vad.predict(frame, frame_size=640) > SPEECH_THRESHOLD
 
         if not started:
             preroll.append(frame)

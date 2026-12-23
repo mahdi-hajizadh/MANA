@@ -1,7 +1,10 @@
 import re
 from pathlib import Path
 
-import ollama
+try:
+    import ollama
+except ImportError:
+    ollama = None
 
 from actions import (close_app, get_volume, google, resolve_close_processes,
                      set_brightness, set_volume, take_screenshot)
@@ -37,6 +40,8 @@ CHAT_MODEL = get("chat_model", "partai/dorna-llama3:8b-instruct-q4_0")
 def _chat_model_ready() -> str:
     """Prefer Dorna for Persian chat; fall back to tools model if not pulled yet."""
     want = CHAT_MODEL
+    if ollama is None:
+        return MODEL
     try:
         listed = ollama.list()
         models = listed.get("models") if isinstance(listed, dict) else getattr(listed, "models", None)
@@ -85,7 +90,7 @@ _CAPABILITIES_FA = (
 )
 
 SENSITIVE = {
-    "close_app_tool", "print_file_tool", "delete_file_tool",
+    "close_app_tool", "print_file_tool",
     "sleep_pc_tool", "shutdown_pc_tool", "empty_recycle_bin_tool",
 }
 
@@ -405,6 +410,8 @@ def _resolve_path_from_args(name: str = "", index: int = 0) -> Path | None:
 
 def think(text: str, use_tools: bool = True, retries: int = 2):
     """Call the tools/chat model with light retries (Ollama flakiness)."""
+    if ollama is None:
+        raise RuntimeError("ollama is not installed")
     messages = [
         {"role": "system", "content": SYSTEM + "\n" + _focus_context()},
         *MEM.history()[-8:],
@@ -439,6 +446,8 @@ def think(text: str, use_tools: bool = True, retries: int = 2):
 
 def warm_brain():
     """Keep the chat model loaded so the first reply is not cold-start slow."""
+    if ollama is None:
+        return
     try:
         ollama.chat(
             model=_chat_model_ready(),
@@ -524,6 +533,8 @@ def _iter_stream_sentences(stream, on_sentence=None):
 
 
 def _chat_about(prompt: str, on_sentence=None) -> str:
+    if ollama is None:
+        raise RuntimeError("ollama is not installed")
     long = _wants_full_answer(prompt)
     stream = ollama.chat(
         model=_chat_model_ready(),

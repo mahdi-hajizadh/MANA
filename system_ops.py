@@ -4,19 +4,64 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import subprocess
 import time
 import urllib.parse
 import urllib.request
+import webbrowser
 from datetime import datetime
+
+KEYEVENTF_KEYUP = 0x0002
 
 _WEEKDAYS_PY = (
     "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه", "یکشنبه",
 )
-_MONTHS = (
-    "", "ژانویه", "فوریه", "مارس", "آوریل", "مه", "ژوئن",
-    "ژوئیه", "اوت", "سپتامبر", "اکتبر", "نوامبر", "دسامبر",
+_JALALI_MONTHS = (
+    "",
+    "فروردین",
+    "اردیبهشت",
+    "خرداد",
+    "تیر",
+    "مرداد",
+    "شهریور",
+    "مهر",
+    "آبان",
+    "آذر",
+    "دی",
+    "بهمن",
+    "اسفند",
 )
+
+
+def gregorian_to_jalali(gy: int, gm: int, gd: int) -> tuple[int, int, int]:
+    """Convert Gregorian date (gy, gm, gd) to Jalali/Shamsi (jy, jm, jd)."""
+    g_d_m = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
+    gy2 = gy + 1 if gm > 2 else gy
+    days = (
+        355666
+        + (365 * gy)
+        + ((gy2 + 3) // 4)
+        - ((gy2 + 99) // 100)
+        + ((gy2 + 399) // 400)
+        + gd
+        + g_d_m[gm - 1]
+    )
+    jy = -1595 + (33 * (days // 12053))
+    days %= 12053
+    jy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        jy += (days - 1) // 365
+        days = (days - 1) % 365
+    if days < 186:
+        jm = 1 + (days // 31)
+        jd = 1 + (days % 31)
+    else:
+        jm = 7 + ((days - 186) // 30)
+        jd = 1 + ((days - 186) % 30)
+    return jy, jm, jd
+
 
 def _fa_digits(s: str) -> str:
     return str(s).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
@@ -25,8 +70,9 @@ def _fa_digits(s: str) -> str:
 def speakable_now() -> str:
     now = datetime.now()
     wd = _WEEKDAYS_PY[now.weekday()]
+    jy, jm, jd = gregorian_to_jalali(now.year, now.month, now.day)
     h, m = now.hour, now.minute
-    date = f"{_fa_digits(now.day)} {_MONTHS[now.month]} {_fa_digits(now.year)}"
+    date = f"{_fa_digits(jd)} {_JALALI_MONTHS[jm]} {_fa_digits(jy)}"
     time_s = f"{_fa_digits(h)} و {_fa_digits(m)} دقیقه"
     return f"الان {wd}، {date}، ساعت {time_s} است."
 
@@ -39,7 +85,8 @@ def speakable_time() -> str:
 def speakable_date() -> str:
     now = datetime.now()
     wd = _WEEKDAYS_PY[now.weekday()]
-    return f"امروز {wd}، {_fa_digits(now.day)} {_MONTHS[now.month]} {_fa_digits(now.year)} است."
+    jy, jm, jd = gregorian_to_jalali(now.year, now.month, now.day)
+    return f"امروز {wd}، {_fa_digits(jd)} {_JALALI_MONTHS[jm]} {_fa_digits(jy)} است."
 
 
 def speakable_battery() -> str:
@@ -83,25 +130,26 @@ def lock_workstation() -> str:
     except Exception:
         pass
 
-    # 2) Fresh Python process (avoids tray/pygame host quirks)
-    try:
-        creation = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
-        detached = getattr(subprocess, "DETACHED_PROCESS", 0x8)
-        subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                "import ctypes; ctypes.windll.user32.LockWorkStation()",
-            ],
-            creationflags=creation | detached,
-            close_fds=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        time.sleep(0.35)
-        return "صفحه قفل شد."
-    except Exception:
-        pass
+    # 2) Fresh Python process (avoids tray/pygame host quirks; skip in frozen .exe)
+    if not getattr(sys, "frozen", False):
+        try:
+            creation = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+            detached = getattr(subprocess, "DETACHED_PROCESS", 0x8)
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import ctypes; ctypes.windll.user32.LockWorkStation()",
+                ],
+                creationflags=creation | detached,
+                close_fds=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            time.sleep(0.35)
+            return "صفحه قفل شد."
+        except Exception:
+            pass
 
     # 3) Classic rundll32 (do not use CREATE_NO_WINDOW — can block lock)
     try:
@@ -147,10 +195,7 @@ def open_settings(page: str = "") -> str:
         "personalization": "ms-settings:personalization",
     }
     uri = map_pages.get(key, "ms-settings:")
-    subprocess.Popen(
-        ["cmd", "/c", "start", "", uri],
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
+    os.startfile(uri)
     return "تنظیمات ویندوز باز شد."
 
 
@@ -181,16 +226,30 @@ def type_into_foreground(text: str) -> str:
     text = (text or "").strip()
     if not text:
         return "متنی برای نوشتن نگفتی."
-    from windows_ctx import set_clipboard_text
+    from windows_ctx import get_clipboard_text, set_clipboard_text
+
+    prev_text: str | None = None
+    try:
+        prev_text = get_clipboard_text()
+    except Exception:
+        prev_text = None
 
     set_clipboard_text(text)
-    time.sleep(0.15)
-    user32 = ctypes.windll.user32
-    VK_CONTROL, VK_V = 0x11, 0x56
-    user32.keybd_event(VK_CONTROL, 0, 0, 0)
-    user32.keybd_event(VK_V, 0, 0, 0)
-    user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
-    user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+    try:
+        time.sleep(0.15)
+        user32 = ctypes.windll.user32
+        VK_CONTROL, VK_V = 0x11, 0x56
+        user32.keybd_event(VK_CONTROL, 0, 0, 0)
+        user32.keybd_event(VK_V, 0, 0, 0)
+        user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
+        user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+        time.sleep(0.1)
+    finally:
+        if prev_text:
+            try:
+                set_clipboard_text(prev_text)
+            except Exception:
+                pass
     return "متن را در پنجره فعال نوشتم."
 
 
@@ -249,10 +308,7 @@ def web_lookup(query: str, max_chars: int = 700) -> str:
 
     try:
         g = "https://www.google.com/search?" + urllib.parse.urlencode({"q": q})
-        subprocess.Popen(
-            ["cmd", "/c", "start", "", g],
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        webbrowser.open(g)
         return "چیزی خلاصه پیدا نکردم؛ جستجوی گوگل را باز کردم."
     except Exception:
         return "جستجو انجام نشد."

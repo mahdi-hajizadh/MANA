@@ -1,15 +1,23 @@
 .venv/
 __pycache__/
+*.pyc
 *.py[cod]
+.pytest_cache/
 .env
 .vscode/
 .idea/
 
-experiments/last.wav
-mana.log
+experiments/*.wav
+mana.log*
 jarvis.log
+
+build/
+dist/
+packaging/Output/
 
 bin/
 obj/
+overlay_wpf/bin/
+overlay_wpf/obj/
 *.user
 *.suo

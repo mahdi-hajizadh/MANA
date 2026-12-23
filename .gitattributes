@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.iss text eol=crlf
+*.dll binary
+*.exe binary
+*.ico binary
+*.png binary
+*.wav binary
+*.mp3 binary
+*.pdb binary

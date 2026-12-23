@@ -1,24 +1,39 @@
 import asyncio
+import logging
 import os
 import queue
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 
-import edge_tts
-import pygame
+try:
+    import edge_tts
+except ImportError:
+    edge_tts = None
+
+try:
+    import pygame
+except ImportError:
+    pygame = None
 
 from config import get
 
 VOICE = get("tts_voice", "fa-IR-DilaraNeural")
 RATE = get("tts_rate", "-5%")
 PITCH = get("tts_pitch", "+0Hz")
+TTS_ENGINE = str(get("tts_engine", "edge") or "edge").strip().lower()
+PIPER_BIN = str(get("piper_bin", "") or "").strip()
+PIPER_MODEL = str(get("piper_model", "") or "").strip()
 
 # Merge tiny streamed fragments — one edge-tts round-trip is ~2–8s
 _BATCH_CHARS = 150
 _BATCH_WAIT_S = 0.15
 
-pygame.mixer.init()
+_mixer_lock = threading.Lock()
+_mixer_ready = False
+_playback_lock = threading.Lock()
 
 _stop = threading.Event()
 _playing = False
@@ -86,12 +101,37 @@ _WORD_FIXES = [
 _AR_TO_FA = str.maketrans({"ي": "ی", "ك": "ک", "ة": "ه", "ؤ": "و", "إ": "ا", "أ": "ا"})
 
 
+def _ensure_mixer():
+    global _mixer_ready
+    with _mixer_lock:
+        if not _mixer_ready:
+            if pygame is None:
+                raise RuntimeError("pygame is not installed")
+            pygame.mixer.init()
+            _mixer_ready = True
+
+
+def _make_temp_audio(suffix: str = ".mp3") -> str:
+    with tempfile.NamedTemporaryFile(prefix="mana_tts_", suffix=suffix, delete=False) as f:
+        return f.name
+
+
+def _safe_remove(path: str | None):
+    if not path:
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def stop_speaking():
     _stop.set()
-    try:
-        pygame.mixer.music.stop()
-    except Exception:
-        pass
+    if pygame is not None and _mixer_ready:
+        try:
+            pygame.mixer.music.stop()
+        except Exception:
+            pass
 
 
 def is_speaking() -> bool:
@@ -151,12 +191,13 @@ def _clean_for_speech(text: str) -> str:
         if text2 != text:
             text = text2
             break
+    # Replace paths and URLs before _normalize_persian inserts spaces after ':'
+    text = re.sub(r"[A-Za-z]:\\[^\s]+", "مسیر فایل", text)
+    text = re.sub(r"https?://\S+", "لینک", text)
     text = _normalize_persian(text)
     for rx, rep in _WORD_FIXES:
         text = rx.sub(rep, text)
     text = _numbers_to_words(text)
-    text = re.sub(r"[A-Za-z]:\\[^\s]+", "مسیر فایل", text)
-    text = re.sub(r"https?://\S+", "لینک", text)
     return " ".join(text.split()).strip()
 
 
@@ -182,6 +223,8 @@ def _split_sentences(text: str) -> list[str]:
 
 
 async def _synth(text, path):
+    if edge_tts is None:
+        raise RuntimeError("edge-tts is not installed")
     await edge_tts.Communicate(text, VOICE, rate=RATE, pitch=PITCH).save(path)
 
 
@@ -189,15 +232,124 @@ def _synth_sync(text: str, path: str):
     asyncio.run(_synth(text, path))
 
 
-def warm_up():
-    path = os.path.join(tempfile.gettempdir(), "mana_tts_warm.mp3")
+def _resolve_piper_bin() -> str | None:
+    if not PIPER_BIN:
+        return None
+    if os.path.isfile(PIPER_BIN):
+        return PIPER_BIN
+    return shutil.which(PIPER_BIN)
+
+
+def _piper_available() -> bool:
+    return bool(_resolve_piper_bin() and PIPER_MODEL and os.path.isfile(PIPER_MODEL))
+
+
+def _synth_piper(text: str, wav_path: str) -> str:
+    bin_path = _resolve_piper_bin()
+    if not bin_path or not PIPER_MODEL or not os.path.isfile(PIPER_MODEL):
+        raise RuntimeError("Piper binary or model is not configured or missing")
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.run(
+        [bin_path, "--model", PIPER_MODEL, "--output_file", wav_path],
+        input=text.encode("utf-8"),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        timeout=60,
+        creationflags=creationflags,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"Piper failed ({proc.returncode}): {err}")
+    return wav_path
+
+
+def _speak_sapi_fallback(text: str) -> bool:
+    if os.name != "nt" or not text:
+        return False
+    script = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$t = $env:MANA_TTS_TEXT; "
+        "if ($t) { $s.Speak($t) }"
+    )
+    env = os.environ.copy()
+    env["MANA_TTS_TEXT"] = text
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        _synth_sync("آ", path)
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command", script],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+            creationflags=creationflags,
+            check=True,
+        )
+        return True
+    except Exception:
+        logging.exception("Windows SAPI fallback failed")
+        return False
+
+
+def _synth_to_file(text: str, *, allow_sapi: bool = True) -> str | None:
+    """
+    Synthesize text to a unique temporary audio file honoring tts_engine.
+    Falls back from edge-tts to Piper (if configured) and then Windows SAPI.
+    Returns the temp file path on success, or None if no file was produced.
+    """
+    if TTS_ENGINE == "piper":
+        if _piper_available():
+            wav_path = _make_temp_audio(".wav")
+            try:
+                return _synth_piper(text, wav_path)
+            except Exception:
+                _safe_remove(wav_path)
+                logging.exception("Piper synthesis failed; falling back to edge-tts")
+        else:
+            logging.warning("tts_engine=piper but piper_bin/piper_model not found; falling back")
+
+        mp3_path = _make_temp_audio(".mp3")
+        try:
+            _synth_sync(text, mp3_path)
+            return mp3_path
+        except Exception:
+            _safe_remove(mp3_path)
+            logging.exception("edge-tts fallback failed")
+    else:
+        mp3_path = _make_temp_audio(".mp3")
+        try:
+            _synth_sync(text, mp3_path)
+            return mp3_path
+        except Exception:
+            _safe_remove(mp3_path)
+            logging.warning("edge-tts synthesis failed; attempting offline fallback", exc_info=True)
+
+        if _piper_available():
+            wav_path = _make_temp_audio(".wav")
+            try:
+                return _synth_piper(text, wav_path)
+            except Exception:
+                _safe_remove(wav_path)
+                logging.exception("Piper fallback failed")
+
+    if allow_sapi:
+        _speak_sapi_fallback(text)
+    return None
+
+
+def warm_up():
+    path = None
+    try:
+        path = _synth_to_file("آ", allow_sapi=False)
     except Exception:
         pass
+    finally:
+        _safe_remove(path)
 
 
 def _play_file(path: str):
+    _ensure_mixer()
     pygame.mixer.music.load(path)
     pygame.mixer.music.play()
     while pygame.mixer.music.get_busy():
@@ -216,39 +368,52 @@ def speak(text, on_start=None):
     text = _clean_for_speech(text)
     if not text:
         return
-    _stop.clear()
-    _playing = True
-    if on_start:
-        try:
-            on_start()
-        except Exception:
-            pass
-    try:
-        chunks = _split_sentences(text)
+    with _playback_lock:
+        _stop.clear()
+        _playing = True
+        if on_start:
+            try:
+                on_start()
+            except Exception:
+                pass
         next_th = None
-        for i, sentence in enumerate(chunks):
-            if _stop.is_set():
-                break
-            path = os.path.join(tempfile.gettempdir(), f"mana_tts_{i}.mp3")
-            if next_th is None:
-                try:
-                    _synth_sync(sentence, path)
-                except Exception:
+        next_result: dict[str, str | None] = {"path": None}
+        try:
+            chunks = _split_sentences(text)
+            for i, sentence in enumerate(chunks):
+                if _stop.is_set():
                     break
-            else:
-                next_th.join(timeout=60)
-                next_th = None
-            if i + 1 < len(chunks) and not _stop.is_set():
-                npath = os.path.join(tempfile.gettempdir(), f"mana_tts_{i + 1}.mp3")
-                next_th = threading.Thread(
-                    target=_synth_sync, args=(chunks[i + 1], npath), daemon=True
-                )
-                next_th.start()
-            _play_file(path)
-        if next_th:
-            next_th.join(timeout=5)
-    finally:
-        _playing = False
+                if next_th is None:
+                    path = _synth_to_file(sentence, allow_sapi=True)
+                else:
+                    next_th.join(timeout=60)
+                    next_th = None
+                    path = next_result.get("path")
+                    next_result["path"] = None
+                    if path is None and not _stop.is_set():
+                        _speak_sapi_fallback(sentence)
+
+                if i + 1 < len(chunks) and not _stop.is_set():
+                    next_sentence = chunks[i + 1]
+                    next_result = {"path": None}
+
+                    def _prefetch(s=next_sentence, box=next_result):
+                        box["path"] = _synth_to_file(s, allow_sapi=False)
+
+                    next_th = threading.Thread(target=_prefetch, daemon=True)
+                    next_th.start()
+
+                if path is not None:
+                    try:
+                        if not _stop.is_set():
+                            _play_file(path)
+                    finally:
+                        _safe_remove(path)
+        finally:
+            if next_th is not None:
+                next_th.join(timeout=5)
+            _safe_remove(next_result.get("path"))
+            _playing = False
 
 
 def _iter_batches(text_q: queue.Queue):
@@ -296,42 +461,79 @@ def speak_queue_loop(q, on_start=None):
     batch while the current audio is playing.
     """
     global _playing
-    _stop.clear()
-    _playing = True
-    if on_start:
-        try:
-            on_start()
-        except Exception:
-            pass
+    with _playback_lock:
+        _stop.clear()
+        _playing = True
+        if on_start:
+            try:
+                on_start()
+            except Exception:
+                pass
 
-    audio_q: queue.Queue = queue.Queue(maxsize=3)
-    idx = {"i": 0}
+        audio_q: queue.Queue = queue.Queue(maxsize=3)
 
-    def synthesizer():
-        try:
-            for batch in _iter_batches(q):
-                if _stop.is_set():
-                    break
-                path = os.path.join(
-                    tempfile.gettempdir(), f"mana_tts_live_{idx['i']}.mp3"
-                )
-                idx["i"] += 1
+        def _put_item(item) -> bool:
+            while not _stop.is_set():
                 try:
-                    _synth_sync(batch, path)
-                    audio_q.put(path)
-                except Exception:
+                    audio_q.put(item, timeout=0.1)
+                    return True
+                except queue.Full:
                     continue
-        finally:
-            audio_q.put(None)
+            return False
 
-    th = threading.Thread(target=synthesizer, daemon=True)
-    th.start()
-    try:
-        while not _stop.is_set():
-            path = audio_q.get()
-            if path is None:
-                break
-            _play_file(path)
-    finally:
-        _playing = False
-        th.join(timeout=2)
+        def _drain_audio_q():
+            while True:
+                try:
+                    item = audio_q.get_nowait()
+                except queue.Empty:
+                    break
+                if item and item[0] == "file":
+                    _safe_remove(item[1])
+
+        def synthesizer():
+            try:
+                for batch in _iter_batches(q):
+                    if _stop.is_set():
+                        break
+                    try:
+                        path = _synth_to_file(batch, allow_sapi=False)
+                        if path is not None:
+                            if not _put_item(("file", path)):
+                                _safe_remove(path)
+                                break
+                        elif not _stop.is_set():
+                            if not _put_item(("sapi", batch)):
+                                break
+                    except Exception:
+                        logging.exception("TTS batch synthesis failed")
+                        continue
+            finally:
+                try:
+                    audio_q.put(None, timeout=0.1)
+                except queue.Full:
+                    pass
+
+        th = threading.Thread(target=synthesizer, daemon=True)
+        th.start()
+        try:
+            while not _stop.is_set():
+                try:
+                    item = audio_q.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    break
+                kind, payload = item
+                if kind == "file":
+                    try:
+                        _play_file(payload)
+                    finally:
+                        _safe_remove(payload)
+                elif kind == "sapi":
+                    _speak_sapi_fallback(payload)
+        finally:
+            _playing = False
+            _drain_audio_q()
+            th.join(timeout=2)
+            # Drain again in case synthesizer enqueued a file before noticing _stop
+            _drain_audio_q()

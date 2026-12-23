@@ -2,9 +2,12 @@ import difflib
 import json
 import os
 import subprocess
+import threading
 import time
 
-ALIASES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_aliases.json")
+import paths
+
+ALIASES_PATH = str(paths.resource_path("app_aliases.json"))
 
 BLOCKED = [
     "uninstall ", "install additional", "help", "manual", "documentation",
@@ -26,7 +29,7 @@ def load_installed_apps():
         r = subprocess.run(
             ["powershell", "-NoProfile", "-Command", cmd],
             capture_output=True, text=True, encoding="utf-8",
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             timeout=60,
         )
     except Exception as e:
@@ -70,7 +73,8 @@ def _load():
 
     aliases = {}
     try:
-        with open(ALIASES_PATH, encoding="utf-8") as f:
+        aliases_path = paths.resource_path("app_aliases.json")
+        with open(aliases_path, encoding="utf-8") as f:
             raw = json.load(f)
         for alias, target in raw.items():
             if target in apps:
@@ -83,34 +87,70 @@ def _load():
     return apps, aliases
 
 
-APPS, ALIASES = _load()
+_load_lock = threading.Lock()
+_loaded = False
+APPS: dict[str, str] = {}
+ALIASES: dict[str, str] = {}
+
+
+def _ensure_loaded() -> None:
+    """Lazily load installed apps and aliases once (thread-safe)."""
+    global _loaded
+    if _loaded:
+        return
+    with _load_lock:
+        if not _loaded:
+            apps, aliases = _load()
+            APPS.clear()
+            APPS.update(apps)
+            ALIASES.clear()
+            ALIASES.update(aliases)
+            _loaded = True
+
+
+def refresh_apps() -> tuple[dict[str, str], dict[str, str]]:
+    """Reload installed Start menu apps and aliases on demand."""
+    global _loaded
+    with _load_lock:
+        apps, aliases = _load()
+        APPS.clear()
+        APPS.update(apps)
+        ALIASES.clear()
+        ALIASES.update(aliases)
+        _loaded = True
+        return dict(APPS), dict(ALIASES)
 
 
 def find_app(t):
     """Match normalized/spoken text to (spoken label, app_id), or None."""
+    _ensure_loaded()
+    with _load_lock:
+        apps = dict(APPS)
+        aliases = dict(ALIASES)
+
     padded = f" {_norm(t)} ".lower()
 
-    for alias in sorted(ALIASES, key=len, reverse=True):
+    for alias in sorted(aliases, key=len, reverse=True):
         if f" {alias} " in padded:
-            return alias, APPS[ALIASES[alias]]
+            return alias, apps[aliases[alias]]
 
-    for name in sorted(APPS, key=len, reverse=True):
+    for name in sorted(apps, key=len, reverse=True):
         if f" {name.lower()} " in padded:
-            return name, APPS[name]
+            return name, apps[name]
 
     query = " ".join(w for w in _norm(t).lower().split() if w not in FILLER)
     if not query:
         return None
 
-    close = difflib.get_close_matches(query, list(ALIASES), n=1, cutoff=0.75)
+    close = difflib.get_close_matches(query, list(aliases), n=1, cutoff=0.75)
     if close:
-        return close[0], APPS[ALIASES[close[0]]]
+        return close[0], apps[aliases[close[0]]]
 
-    app_names_lower = {name.lower(): name for name in APPS}
+    app_names_lower = {name.lower(): name for name in apps}
     close = difflib.get_close_matches(query, list(app_names_lower), n=1, cutoff=0.75)
     if close:
         real = app_names_lower[close[0]]
-        return real, APPS[real]
+        return real, apps[real]
 
     return None
 
