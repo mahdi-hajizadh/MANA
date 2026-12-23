@@ -1,0 +1,39 @@
+[workspace]
+
+[package]
+name = "mana-app"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+authors = ["Mahdi Hajizadh <mahdi5758hajizadh@gmail.com>"]
+description = "Mana v1.0 Cross-Platform Desktop Voice Assistant (Tauri v2)"
+
+[lib]
+name = "mana_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+mana-protocol = { path = "../../crates/mana-protocol" }
+mana-platform = { path = "../../crates/mana-platform" }
+mana-audio = { path = "../../crates/mana-audio" }
+
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-updater = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "io-std", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["stream", "default-tls"] }
+futures-util = "0.3"
+sha2 = "0.10"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3.15"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "fs", "time"] }
