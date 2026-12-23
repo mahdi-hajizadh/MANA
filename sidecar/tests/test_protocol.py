@@ -1,0 +1,240 @@
+"""Tests for Mana v1.0 JSON-RPC protocol implementation and JSON Schema parity."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+SIDECAR_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = SIDECAR_DIR.parent
+if str(SIDECAR_DIR) not in sys.path:
+    sys.path.insert(0, str(SIDECAR_DIR))
+
+from mana_sidecar.protocol import (  # noqa: E402
+    ALL_METHODS,
+    ERR_INVALID_PARAMS,
+    ERR_INVALID_REQUEST,
+    ERR_PARSE_ERROR,
+    METHOD_CANCEL,
+    METHOD_CONFIG_UPDATE,
+    METHOD_CONFIRM_REQUEST,
+    METHOD_CONFIRM_RESPONSE,
+    METHOD_HEALTH,
+    METHOD_OVERLAY_STATE,
+    METHOD_SHUTDOWN,
+    METHOD_SPEAK,
+    METHOD_TOOL_CALL,
+    METHOD_TOOL_RESULT,
+    METHOD_TRANSCRIPT,
+    METHOD_UTTERANCE_AUDIO,
+    METHOD_WAKE_DETECTED,
+    OVERLAY_STATES,
+    PROTOCOL_VERSION,
+    SENSITIVE_TOOLS,
+    ProtocolError,
+    ToolResult,
+    decode_message,
+    encode_message,
+    is_notification,
+    is_request,
+    is_response,
+    make_error_response,
+    make_notification,
+    make_request,
+    make_response,
+)
+
+SCHEMA_PATH = REPO_ROOT / "crates" / "mana-protocol" / "schemas" / "protocol.schema.json"
+
+
+def _validate_def(schema: dict, def_name: str, instance: dict) -> None:
+    jsonschema = pytest.importorskip("jsonschema")
+    validator_schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$ref": f"#/definitions/{def_name}",
+        "definitions": schema["definitions"],
+    }
+    jsonschema.validate(instance=instance, schema=validator_schema)
+
+
+def test_canonical_constants() -> None:
+    assert PROTOCOL_VERSION == "1.0"
+    assert len(ALL_METHODS) == 13
+    assert ALL_METHODS == {
+        METHOD_HEALTH,
+        METHOD_CONFIG_UPDATE,
+        METHOD_WAKE_DETECTED,
+        METHOD_UTTERANCE_AUDIO,
+        METHOD_TRANSCRIPT,
+        METHOD_OVERLAY_STATE,
+        METHOD_TOOL_CALL,
+        METHOD_TOOL_RESULT,
+        METHOD_CONFIRM_REQUEST,
+        METHOD_CONFIRM_RESPONSE,
+        METHOD_SPEAK,
+        METHOD_CANCEL,
+        METHOD_SHUTDOWN,
+    }
+    assert {
+        "close_app",
+        "print_file",
+        "delete_file",
+        "sleep_pc",
+        "shutdown_pc",
+        "restart_pc",
+        "empty_recycle_bin",
+    }.issubset(SENSITIVE_TOOLS)
+    assert OVERLAY_STATES == {"idle", "listening", "thinking", "speaking", "confirm", "error"}
+
+
+def test_encode_decode_roundtrip() -> None:
+    req = make_request("req-1", METHOD_HEALTH, {})
+    encoded = encode_message(req)
+    assert encoded.endswith("\n")
+    assert encoded.count("\n") == 1
+    decoded = decode_message(encoded)
+    assert decoded == req
+    assert is_request(decoded) and not is_notification(decoded) and not is_response(decoded)
+
+    notif = make_notification(METHOD_OVERLAY_STATE, {"state": "listening", "title": "گوش", "body": ""})
+    decoded_notif = decode_message(encode_message(notif))
+    assert is_notification(decoded_notif) and not is_request(decoded_notif)
+
+    resp = make_response("req-1", {"status": "ok"})
+    decoded_resp = decode_message(encode_message(resp))
+    assert is_response(decoded_resp)
+
+    err = make_error_response("req-2", -32001, "Tool failed", {"detail": "Wayland"})
+    decoded_err = decode_message(encode_message(err))
+    assert is_response(decoded_err)
+    assert decoded_err["error"]["code"] == -32001
+
+
+def test_decode_rejects_invalid_messages() -> None:
+    with pytest.raises(ProtocolError) as exc:
+        decode_message("{not json")
+    assert exc.value.code == ERR_PARSE_ERROR
+
+    with pytest.raises(ProtocolError) as exc:
+        decode_message("")
+    assert exc.value.code == ERR_PARSE_ERROR
+
+    with pytest.raises(ProtocolError) as exc:
+        decode_message(json.dumps({"jsonrpc": "1.0", "protocol_version": "1.0", "method": "health"}))
+    assert exc.value.code == ERR_INVALID_REQUEST
+
+    with pytest.raises(ProtocolError) as exc:
+        decode_message(json.dumps({"jsonrpc": "2.0", "protocol_version": "9.9", "method": "health"}))
+    assert exc.value.code == ERR_INVALID_REQUEST
+
+    with pytest.raises(ProtocolError) as exc:
+        decode_message(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "protocol_version": "1.0",
+                    "method": "health",
+                    "params": ["bad"],
+                }
+            )
+        )
+    assert exc.value.code == ERR_INVALID_PARAMS
+
+    with pytest.raises(ProtocolError) as exc:
+        decode_message(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "protocol_version": "1.0",
+                    "id": "1",
+                    "result": {},
+                    "error": {"code": -1, "message": "both"},
+                }
+            )
+        )
+    assert exc.value.code == ERR_INVALID_REQUEST
+
+
+def test_persian_utf8_roundtrip_unmangled() -> None:
+    msg = make_notification(
+        METHOD_TRANSCRIPT,
+        {"utterance_id": "u1", "text": "صدا رو بذار روی ۵۰", "language": "fa", "duration_ms": 12},
+    )
+    line = encode_message(msg)
+    assert "صدا رو بذار روی ۵۰" in line
+    assert decode_message(line)["params"]["text"] == "صدا رو بذار روی ۵۰"
+
+
+def test_matches_committed_rust_json_schema() -> None:
+    assert SCHEMA_PATH.is_file(), f"Missing Rust schema at {SCHEMA_PATH}"
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+    _validate_def(schema, "JsonRpcRequest", make_request("r1", METHOD_HEALTH, {}))
+    _validate_def(schema, "JsonRpcResponse", make_response("r1", {"status": "ok"}))
+    _validate_def(schema, "JsonRpcNotification", make_notification(METHOD_WAKE_DETECTED, {"wake_word": "hey_mana", "confidence": 0.9, "timestamp_ms": 1}))
+    _validate_def(schema, "HealthResult", {
+        "status": "ok",
+        "sidecar_version": "1.0.0",
+        "protocol_version": "1.0",
+        "hardware": {"device": "cpu", "gpu_name": None, "vram_mb": 0, "recommended_whisper_model": "small"},
+        "providers": {"stt": "mock", "tts": "null", "llm": "mock"},
+    })
+    _validate_def(schema, "ConfigUpdateParams", {
+        "language": "fa",
+        "stt_model": "small",
+        "stt_device": "auto",
+        "tts_provider": "piper",
+        "piper_model_path": None,
+        "llm_provider": "ollama",
+        "llm_model": "qwen3:8b",
+        "chat_model": "partai/dorna-llama3:8b-instruct-q4_0",
+        "llm_base_url": "http://127.0.0.1:11434",
+        "openai_api_key": None,
+        "wake_word": "hey_mana",
+    })
+    _validate_def(schema, "ConfigUpdateResult", {"applied": True})
+    _validate_def(schema, "WakeDetectedParams", {"wake_word": "hey_mana", "confidence": 0.95, "timestamp_ms": 123})
+    _validate_def(schema, "UtteranceAudioParams", {
+        "utterance_id": "utt-1",
+        "sample_rate": 16000,
+        "channels": 1,
+        "format": "pcm_s16le",
+        "audio_base64": "",
+        "text_override": "صدا رو بذار روی ۵۰",
+    })
+    _validate_def(schema, "UtteranceAudioResult", {
+        "utterance_id": "utt-1",
+        "transcript": "صدا رو بذار روی ۵۰",
+        "reply": "صدا روی ۵۰ درصد تنظیم شد.",
+        "intent": "action",
+        "should_quit": False,
+    })
+    _validate_def(schema, "TranscriptParams", {"utterance_id": "utt-1", "text": "سلام", "language": "fa", "duration_ms": 0})
+    _validate_def(schema, "OverlayStateParams", {"state": "thinking", "title": "فکر", "body": "", "auto_hide_ms": None})
+    _validate_def(schema, "ToolCallParams", {"call_id": "tc-1", "tool": "set_volume", "args": {"percent": 50}, "confirmed": False})
+    _validate_def(
+        schema,
+        "ToolResultPayload",
+        ToolResult(call_id="tc-1", ok=True, message_fa="تنظیم شد", data={"percent": 50}).to_dict(),
+    )
+    _validate_def(schema, "ConfirmRequestParams", {
+        "confirm_id": "cfm-1",
+        "tool": "close_app",
+        "args": {"name": "Google Chrome"},
+        "summary_fa": "بستن کروم",
+        "prompt_fa": "مطمئنی؟",
+    })
+    _validate_def(schema, "ConfirmResponseParams", {"confirm_id": "cfm-1", "approved": True})
+    _validate_def(schema, "SpeakParams", {
+        "utterance_id": "utt-1",
+        "text": "سلام",
+        "provider": "piper",
+        "audio_path": None,
+        "played_by_sidecar": False,
+    })
+    _validate_def(schema, "CancelParams", {"reason": "user_cancel"})
+    _validate_def(schema, "ShutdownParams", {"timeout_ms": 3000})
+    _validate_def(schema, "ShutdownResult", {"bye": True})
