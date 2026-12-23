@@ -21,3 +21,11 @@ overlay_wpf/bin/
 overlay_wpf/obj/
 *.user
 *.suo
+
+# Mana v1.0 Rust, Tauri, and sidecar artifacts
+/target/
+app/node_modules/
+app/dist/
+app/src-tauri/target/
+sidecar/**/__pycache__/
+sidecar/.pytest_cache/
