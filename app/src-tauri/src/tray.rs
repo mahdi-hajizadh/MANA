@@ -1,0 +1,78 @@
+use crate::AppState;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager};
+
+pub const MENU_TOGGLE_LISTEN: &str = "toggle_listen";
+pub const MENU_SETTINGS: &str = "open_settings";
+pub const MENU_ONBOARDING: &str = "open_onboarding";
+pub const MENU_QUIT: &str = "quit";
+
+pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let toggle = MenuItem::with_id(app, MENU_TOGGLE_LISTEN, "شروع/توقف شنیدن", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, MENU_SETTINGS, "تنظیمات", true, None::<&str>)?;
+    let onboarding = MenuItem::with_id(app, MENU_ONBOARDING, "راه‌اندازی اولیه", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, MENU_QUIT, "خروج", true, None::<&str>)?;
+
+    let menu = Menu::with_items(app, &[&toggle, &settings, &onboarding, &sep, &quit])?;
+
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("مانا — دستیار صوتی فارسی")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            MENU_TOGGLE_LISTEN => {
+                let state = app.state::<AppState>();
+                let next = !state
+                    .listening
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                state
+                    .listening
+                    .store(next, std::sync::atomic::Ordering::SeqCst);
+                let _ = app.emit("listening-changed", next);
+            }
+            MENU_SETTINGS => {
+                open_main_window(app, "settings");
+            }
+            MENU_ONBOARDING => {
+                open_main_window(app, "onboarding");
+            }
+            MENU_QUIT => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    state.sidecar.shutdown().await;
+                    handle.exit(0);
+                });
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                open_main_window(tray.app_handle(), "settings");
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
+pub fn open_main_window(app: &AppHandle, route: &str) {
+    if let Some(win) = app.get_webview_window("main") {
+        let js = format!("window.location.hash = '#{route}';");
+        let _ = win.eval(&js);
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}

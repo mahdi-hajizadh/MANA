@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Dev launcher stub for Tauri externalBin (`mana-sidecar-x86_64-unknown-linux-gnu`).
+# Production packaging (`packaging/`) overwrites this with the standalone PyInstaller binary.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+PYTHONPATH="${REPO_ROOT}/sidecar${PYTHONPATH:+:${PYTHONPATH}}" exec python3 -m mana_sidecar "$@"

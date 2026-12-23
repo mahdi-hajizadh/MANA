@@ -1,0 +1,2 @@
+# Dev placeholder directory for Tauri externalBin (mana-sidecar-<target-triple>).
+# Production builds in packaging/ replace the stub with the PyInstaller bundle.
