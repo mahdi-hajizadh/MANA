@@ -1,0 +1,720 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ProtocolSchemaBundle",
+  "description": "Root bundle exposing every Mana v1.0 envelope and canonical payload type in a single JSON Schema document (`schemas/protocol.schema.json`).",
+  "type": "object",
+  "required": [
+    "cancel_params",
+    "config_update_params",
+    "config_update_result",
+    "confirm_request_params",
+    "confirm_response_params",
+    "error",
+    "hardware_info",
+    "health_params",
+    "health_result",
+    "message",
+    "notification",
+    "overlay_state",
+    "overlay_state_params",
+    "protocol_version",
+    "provider_info",
+    "request",
+    "response",
+    "shutdown_params",
+    "shutdown_result",
+    "speak_params",
+    "tool_call_params",
+    "tool_result_payload",
+    "transcript_params",
+    "utterance_audio_params",
+    "utterance_audio_result",
+    "wake_detected_params"
+  ],
+  "properties": {
+    "cancel_params": {
+      "$ref": "#/definitions/CancelParams"
+    },
+    "config_update_params": {
+      "$ref": "#/definitions/ConfigUpdateParams"
+    },
+    "config_update_result": {
+      "$ref": "#/definitions/ConfigUpdateResult"
+    },
+    "confirm_request_params": {
+      "$ref": "#/definitions/ConfirmRequestParams"
+    },
+    "confirm_response_params": {
+      "$ref": "#/definitions/ConfirmResponseParams"
+    },
+    "error": {
+      "$ref": "#/definitions/JsonRpcError"
+    },
+    "hardware_info": {
+      "$ref": "#/definitions/HardwareInfo"
+    },
+    "health_params": {
+      "$ref": "#/definitions/HealthParams"
+    },
+    "health_result": {
+      "$ref": "#/definitions/HealthResult"
+    },
+    "message": {
+      "$ref": "#/definitions/RpcMessage"
+    },
+    "notification": {
+      "$ref": "#/definitions/JsonRpcNotification"
+    },
+    "overlay_state": {
+      "$ref": "#/definitions/OverlayState"
+    },
+    "overlay_state_params": {
+      "$ref": "#/definitions/OverlayStateParams"
+    },
+    "protocol_version": {
+      "type": "string"
+    },
+    "provider_info": {
+      "$ref": "#/definitions/ProviderInfo"
+    },
+    "request": {
+      "$ref": "#/definitions/JsonRpcRequest"
+    },
+    "response": {
+      "$ref": "#/definitions/JsonRpcResponse"
+    },
+    "shutdown_params": {
+      "$ref": "#/definitions/ShutdownParams"
+    },
+    "shutdown_result": {
+      "$ref": "#/definitions/ShutdownResult"
+    },
+    "speak_params": {
+      "$ref": "#/definitions/SpeakParams"
+    },
+    "tool_call_params": {
+      "$ref": "#/definitions/ToolCallParams"
+    },
+    "tool_result_payload": {
+      "$ref": "#/definitions/ToolResultPayload"
+    },
+    "transcript_params": {
+      "$ref": "#/definitions/TranscriptParams"
+    },
+    "utterance_audio_params": {
+      "$ref": "#/definitions/UtteranceAudioParams"
+    },
+    "utterance_audio_result": {
+      "$ref": "#/definitions/UtteranceAudioResult"
+    },
+    "wake_detected_params": {
+      "$ref": "#/definitions/WakeDetectedParams"
+    }
+  },
+  "definitions": {
+    "CancelParams": {
+      "description": "Notification cancelling active speech or LLM generation.",
+      "type": "object",
+      "required": [
+        "reason"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "ConfigUpdateParams": {
+      "description": "Runtime configuration pushed from Settings / Onboarding to the sidecar.",
+      "type": "object",
+      "required": [
+        "chat_model",
+        "language",
+        "llm_base_url",
+        "llm_model",
+        "llm_provider",
+        "stt_device",
+        "stt_model",
+        "tts_provider",
+        "wake_word"
+      ],
+      "properties": {
+        "chat_model": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "llm_base_url": {
+          "type": "string"
+        },
+        "llm_model": {
+          "type": "string"
+        },
+        "llm_provider": {
+          "type": "string"
+        },
+        "openai_api_key": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "piper_model_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stt_device": {
+          "type": "string"
+        },
+        "stt_model": {
+          "type": "string"
+        },
+        "tts_provider": {
+          "type": "string"
+        },
+        "wake_word": {
+          "type": "string"
+        }
+      }
+    },
+    "ConfigUpdateResult": {
+      "description": "Result of the `config_update` request.",
+      "type": "object",
+      "required": [
+        "applied"
+      ],
+      "properties": {
+        "applied": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ConfirmRequestParams": {
+      "description": "Request/notification asking the user to confirm a sensitive operation.",
+      "type": "object",
+      "required": [
+        "confirm_id",
+        "prompt_fa",
+        "summary_fa",
+        "tool"
+      ],
+      "properties": {
+        "args": {
+          "default": {}
+        },
+        "confirm_id": {
+          "type": "string"
+        },
+        "prompt_fa": {
+          "type": "string"
+        },
+        "summary_fa": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        }
+      }
+    },
+    "ConfirmResponseParams": {
+      "description": "User's confirmation decision delivered from UI buttons or voice.",
+      "type": "object",
+      "required": [
+        "approved",
+        "confirm_id"
+      ],
+      "properties": {
+        "approved": {
+          "type": "boolean"
+        },
+        "confirm_id": {
+          "type": "string"
+        }
+      }
+    },
+    "HardwareInfo": {
+      "description": "Detected compute hardware reported by the Python sidecar.",
+      "type": "object",
+      "required": [
+        "device",
+        "recommended_whisper_model"
+      ],
+      "properties": {
+        "device": {
+          "description": "Compute device identifier (e.g. `\"cuda\"`, `\"cpu\"`, `\"mps\"`).",
+          "type": "string"
+        },
+        "gpu_name": {
+          "description": "Human-readable GPU name when a GPU is available.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recommended_whisper_model": {
+          "description": "Recommended Whisper model size for this hardware.",
+          "type": "string"
+        },
+        "vram_mb": {
+          "description": "Available GPU VRAM in MiB, if applicable.",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "HealthParams": {
+      "description": "Parameters for the `health` request (empty object `{}`).",
+      "type": "object"
+    },
+    "HealthResult": {
+      "description": "Result of the `health` request.",
+      "type": "object",
+      "required": [
+        "hardware",
+        "protocol_version",
+        "providers",
+        "sidecar_version",
+        "status"
+      ],
+      "properties": {
+        "hardware": {
+          "$ref": "#/definitions/HardwareInfo"
+        },
+        "protocol_version": {
+          "type": "string"
+        },
+        "providers": {
+          "$ref": "#/definitions/ProviderInfo"
+        },
+        "sidecar_version": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      }
+    },
+    "JsonRpcError": {
+      "description": "JSON-RPC 2.0 error object returned inside a [`JsonRpcResponse`].",
+      "type": "object",
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "data": true,
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "JsonRpcNotification": {
+      "description": "One-way JSON-RPC 2.0 notification envelope (no `id`).",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "protocol_version"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "params": {
+          "default": {}
+        },
+        "protocol_version": {
+          "type": "string"
+        }
+      }
+    },
+    "JsonRpcRequest": {
+      "description": "JSON-RPC 2.0 request envelope expecting a matching [`JsonRpcResponse`].",
+      "type": "object",
+      "required": [
+        "id",
+        "jsonrpc",
+        "method",
+        "protocol_version"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RpcId"
+        },
+        "jsonrpc": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "params": {
+          "default": {}
+        },
+        "protocol_version": {
+          "type": "string"
+        }
+      }
+    },
+    "JsonRpcResponse": {
+      "description": "JSON-RPC 2.0 response envelope containing either `result` or `error`.",
+      "type": "object",
+      "required": [
+        "id",
+        "jsonrpc",
+        "protocol_version"
+      ],
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/JsonRpcError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/definitions/RpcId"
+        },
+        "jsonrpc": {
+          "type": "string"
+        },
+        "protocol_version": {
+          "type": "string"
+        },
+        "result": true
+      }
+    },
+    "OverlayState": {
+      "description": "Visual state of the liquid-glass RTL overlay UI.",
+      "type": "string",
+      "enum": [
+        "idle",
+        "listening",
+        "thinking",
+        "speaking",
+        "confirm",
+        "error"
+      ]
+    },
+    "OverlayStateParams": {
+      "description": "Notification synchronizing overlay UI state between Rust and Python.",
+      "type": "object",
+      "required": [
+        "body",
+        "state",
+        "title"
+      ],
+      "properties": {
+        "auto_hide_ms": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "body": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/OverlayState"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "ProviderInfo": {
+      "description": "Active AI providers configured inside the Python sidecar.",
+      "type": "object",
+      "required": [
+        "llm",
+        "stt",
+        "tts"
+      ],
+      "properties": {
+        "llm": {
+          "type": "string"
+        },
+        "stt": {
+          "type": "string"
+        },
+        "tts": {
+          "type": "string"
+        }
+      }
+    },
+    "RpcId": {
+      "description": "JSON-RPC request/response identifier (non-null string or integer).",
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "integer",
+          "format": "int64"
+        }
+      ]
+    },
+    "RpcMessage": {
+      "description": "Parsed JSON-RPC 2.0 message union.",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/JsonRpcRequest"
+        },
+        {
+          "$ref": "#/definitions/JsonRpcResponse"
+        },
+        {
+          "$ref": "#/definitions/JsonRpcNotification"
+        }
+      ]
+    },
+    "ShutdownParams": {
+      "description": "Request asking the sidecar to gracefully shut down.",
+      "type": "object",
+      "properties": {
+        "timeout_ms": {
+          "default": 3000,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ShutdownResult": {
+      "description": "Result confirming graceful shutdown initiation.",
+      "type": "object",
+      "required": [
+        "bye"
+      ],
+      "properties": {
+        "bye": {
+          "type": "boolean"
+        }
+      }
+    },
+    "SpeakParams": {
+      "description": "Notification announcing spoken TTS output.",
+      "type": "object",
+      "required": [
+        "provider",
+        "text",
+        "utterance_id"
+      ],
+      "properties": {
+        "audio_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "played_by_sidecar": {
+          "default": false,
+          "type": "boolean"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "utterance_id": {
+          "type": "string"
+        }
+      }
+    },
+    "ToolCallParams": {
+      "description": "Request from the sidecar asking the Rust host to execute an OS action.",
+      "type": "object",
+      "required": [
+        "call_id",
+        "tool"
+      ],
+      "properties": {
+        "args": {
+          "default": {}
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "confirmed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "tool": {
+          "type": "string"
+        }
+      }
+    },
+    "ToolResultPayload": {
+      "description": "Structured outcome of executing a `tool_call` on the Rust host.",
+      "type": "object",
+      "required": [
+        "call_id",
+        "message_fa",
+        "ok"
+      ],
+      "properties": {
+        "call_id": {
+          "type": "string"
+        },
+        "data": {
+          "default": null
+        },
+        "error_code": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "message_fa": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        }
+      }
+    },
+    "TranscriptParams": {
+      "description": "Notification emitted immediately after STT completes.",
+      "type": "object",
+      "required": [
+        "duration_ms",
+        "language",
+        "text",
+        "utterance_id"
+      ],
+      "properties": {
+        "duration_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "language": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "utterance_id": {
+          "type": "string"
+        }
+      }
+    },
+    "UtteranceAudioParams": {
+      "description": "Request sending captured spoken audio (or `text_override`) to the sidecar.",
+      "type": "object",
+      "required": [
+        "audio_base64",
+        "channels",
+        "format",
+        "sample_rate",
+        "utterance_id"
+      ],
+      "properties": {
+        "audio_base64": {
+          "type": "string"
+        },
+        "channels": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0.0
+        },
+        "format": {
+          "type": "string"
+        },
+        "sample_rate": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "text_override": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "utterance_id": {
+          "type": "string"
+        }
+      }
+    },
+    "UtteranceAudioResult": {
+      "description": "Result returned after STT, intent routing, and response generation complete.",
+      "type": "object",
+      "required": [
+        "intent",
+        "reply",
+        "should_quit",
+        "transcript",
+        "utterance_id"
+      ],
+      "properties": {
+        "intent": {
+          "type": "string"
+        },
+        "reply": {
+          "type": "string"
+        },
+        "should_quit": {
+          "type": "boolean"
+        },
+        "transcript": {
+          "type": "string"
+        },
+        "utterance_id": {
+          "type": "string"
+        }
+      }
+    },
+    "WakeDetectedParams": {
+      "description": "Notification emitted when the wake-word detector triggers.",
+      "type": "object",
+      "required": [
+        "confidence",
+        "timestamp_ms",
+        "wake_word"
+      ],
+      "properties": {
+        "confidence": {
+          "type": "number",
+          "format": "double"
+        },
+        "timestamp_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "wake_word": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
