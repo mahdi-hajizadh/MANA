@@ -27,5 +27,6 @@ overlay_wpf/obj/
 app/node_modules/
 app/dist/
 app/src-tauri/target/
+app/src-tauri/binaries/mana-sidecar-*
 sidecar/**/__pycache__/
 sidecar/.pytest_cache/
