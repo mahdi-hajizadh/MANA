@@ -18,6 +18,7 @@ jobs:
   rust-workspace:
     name: Rust workspace (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -49,6 +50,7 @@ jobs:
   sidecar-tests:
     name: Sidecar tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -80,6 +82,7 @@ jobs:
   tauri-check:
     name: Tauri check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -148,6 +151,7 @@ jobs:
   packaging-sanity:
     name: Packaging sanity check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 

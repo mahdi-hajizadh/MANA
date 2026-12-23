@@ -68,6 +68,17 @@ class SidecarServer:
         config: dict[str, Any] | None = None,
         tool_timeout_s: float = 30.0,
     ) -> None:
+        if stdin is None or stdout is None:
+            for stream, err_mode in (
+                (sys.stdin, "strict"),
+                (sys.stdout, "strict"),
+                (sys.stderr, "replace"),
+            ):
+                if hasattr(stream, "reconfigure"):
+                    try:
+                        stream.reconfigure(encoding="utf-8", errors=err_mode)
+                    except Exception:
+                        pass
         self._stdin = stdin if stdin is not None else sys.stdin
         self._stdout = stdout if stdout is not None else sys.stdout
         self._mock = mock

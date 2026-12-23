@@ -4,12 +4,36 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
-import time
+import threading
 from pathlib import Path
 
 SIDECAR_DIR = Path(__file__).resolve().parents[1]
+
+
+class _LineReader:
+    """Non-blocking stdout line reader with hard timeouts so CI never hangs."""
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+        self._queue: queue.Queue[str | None] = queue.Queue()
+        self._thread = threading.Thread(target=self._pump, daemon=True)
+        self._thread.start()
+
+    def _pump(self) -> None:
+        try:
+            for line in self._stream:
+                self._queue.put(line)
+        finally:
+            self._queue.put(None)
+
+    def readline(self, timeout_s: float = 15.0) -> str | None:
+        try:
+            return self._queue.get(timeout=timeout_s)
+        except queue.Empty as exc:
+            raise TimeoutError(f"Timed out after {timeout_s}s waiting for sidecar stdout line") from exc
 
 
 def _send(proc: subprocess.Popen[str], msg: dict) -> None:
@@ -18,27 +42,35 @@ def _send(proc: subprocess.Popen[str], msg: dict) -> None:
     proc.stdin.flush()
 
 
-def _recv(proc: subprocess.Popen[str], timeout_s: float = 5.0) -> dict:
-    assert proc.stdout is not None
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        line = proc.stdout.readline()
-        if not line:
-            raise AssertionError("Sidecar stdout closed unexpectedly")
-        stripped = line.strip()
-        assert stripped, "Unexpected blank line on stdout"
-        # Every single stdout line MUST be valid JSON-RPC 2.0 NDJSON (zero noise!)
-        parsed = json.loads(stripped)
-        assert parsed["jsonrpc"] == "2.0"
-        assert parsed["protocol_version"] == "1.0"
-        return parsed
-    raise TimeoutError("Timed out waiting for sidecar stdout message")
+def _recv(reader: _LineReader, proc: subprocess.Popen[str], timeout_s: float = 15.0) -> dict:
+    line = reader.readline(timeout_s=timeout_s)
+    if line is None:
+        stderr_out = ""
+        if proc.stderr is not None and proc.poll() is not None:
+            stderr_out = proc.stderr.read()
+        raise AssertionError(
+            f"Sidecar stdout closed unexpectedly (rc={proc.poll()}). stderr={stderr_out!r}"
+        )
+    stripped = line.strip()
+    assert stripped, "Unexpected blank line on stdout"
+    # Every single stdout line MUST be valid JSON-RPC 2.0 NDJSON (zero noise!)
+    parsed = json.loads(stripped)
+    assert parsed["jsonrpc"] == "2.0"
+    assert parsed["protocol_version"] == "1.0"
+    return parsed
 
 
-def _recv_until(proc: subprocess.Popen[str], predicate, *, max_messages: int = 30) -> tuple[dict, list[dict]]:
+def _recv_until(
+    reader: _LineReader,
+    proc: subprocess.Popen[str],
+    predicate,
+    *,
+    max_messages: int = 30,
+    timeout_s: float = 15.0,
+) -> tuple[dict, list[dict]]:
     seen: list[dict] = []
     for _ in range(max_messages):
-        msg = _recv(proc)
+        msg = _recv(reader, proc, timeout_s=timeout_s)
         seen.append(msg)
         if predicate(msg):
             return msg, seen
@@ -49,6 +81,8 @@ def test_e2e_stdio_full_conversation_and_confirmation() -> None:
     env = os.environ.copy()
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{SIDECAR_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(SIDECAR_DIR)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
 
     proc = subprocess.Popen(
         [sys.executable, "-m", "mana_sidecar", "--mock"],
@@ -59,6 +93,8 @@ def test_e2e_stdio_full_conversation_and_confirmation() -> None:
         encoding="utf-8",
         env=env,
     )
+    assert proc.stdout is not None
+    reader = _LineReader(proc.stdout)
 
     try:
         # 1. health
@@ -72,7 +108,7 @@ def test_e2e_stdio_full_conversation_and_confirmation() -> None:
                 "params": {},
             },
         )
-        health = _recv(proc)
+        health = _recv(reader, proc)
         assert health["id"] == "h1"
         assert health["result"]["status"] == "ok"
         assert health["result"]["protocol_version"] == "1.0"
@@ -101,7 +137,7 @@ def test_e2e_stdio_full_conversation_and_confirmation() -> None:
                 },
             },
         )
-        cfg_resp = _recv(proc)
+        cfg_resp = _recv(reader, proc)
         assert cfg_resp["id"] == "c1"
         assert cfg_resp["result"]["applied"] is True
 
@@ -115,7 +151,7 @@ def test_e2e_stdio_full_conversation_and_confirmation() -> None:
                 "params": {"wake_word": "hey_mana", "confidence": 0.94, "timestamp_ms": 1766480000000},
             },
         )
-        wake_state = _recv(proc)
+        wake_state = _recv(reader, proc)
         assert wake_state["method"] == "overlay_state"
         assert wake_state["params"]["state"] == "listening"
 
@@ -137,7 +173,7 @@ def test_e2e_stdio_full_conversation_and_confirmation() -> None:
                 },
             },
         )
-        tool_req, before_tool = _recv_until(proc, lambda m: m.get("method") == "tool_call")
+        tool_req, before_tool = _recv_until(reader, proc, lambda m: m.get("method") == "tool_call")
         assert any(m.get("method") == "transcript" for m in before_tool)
         assert any(m.get("method") == "overlay_state" and m["params"]["state"] == "thinking" for m in before_tool)
         assert tool_req["params"]["tool"] == "set_volume"
@@ -160,7 +196,7 @@ def test_e2e_stdio_full_conversation_and_confirmation() -> None:
                 },
             },
         )
-        u1_resp, after_tool = _recv_until(proc, lambda m: m.get("id") == "u1")
+        u1_resp, after_tool = _recv_until(reader, proc, lambda m: m.get("id") == "u1")
         assert any(m.get("method") == "speak" for m in after_tool)
         assert u1_resp["result"]["transcript"] == "صدا رو بذار روی ۵۰"
         assert u1_resp["result"]["reply"] == "صدا روی ۵۰ درصد تنظیم شد."
@@ -184,12 +220,12 @@ def test_e2e_stdio_full_conversation_and_confirmation() -> None:
                 },
             },
         )
-        confirm_msg, seen_u2 = _recv_until(proc, lambda m: m.get("method") == "confirm_request")
+        confirm_msg, seen_u2 = _recv_until(reader, proc, lambda m: m.get("method") == "confirm_request")
         assert not any(m.get("method") == "tool_call" for m in seen_u2)
         confirm_id = confirm_msg["params"]["confirm_id"]
         assert confirm_msg["params"]["tool"] == "close_app"
 
-        u2_resp, seen_u2_end = _recv_until(proc, lambda m: m.get("id") == "u2")
+        u2_resp, seen_u2_end = _recv_until(reader, proc, lambda m: m.get("id") == "u2")
         assert not any(m.get("method") == "tool_call" for m in seen_u2_end)
         assert u2_resp["result"]["intent"] == "confirm"
 
@@ -203,7 +239,7 @@ def test_e2e_stdio_full_conversation_and_confirmation() -> None:
                 "params": {"confirm_id": confirm_id, "approved": True},
             },
         )
-        close_req, _ = _recv_until(proc, lambda m: m.get("method") == "tool_call")
+        close_req, _ = _recv_until(reader, proc, lambda m: m.get("method") == "tool_call")
         assert close_req["params"]["tool"] == "close_app"
         assert close_req["params"]["confirmed"] is True
 
@@ -222,8 +258,8 @@ def test_e2e_stdio_full_conversation_and_confirmation() -> None:
                 },
             },
         )
-        _recv_until(proc, lambda m: m.get("method") == "speak")
-        _recv_until(proc, lambda m: m.get("method") == "overlay_state" and m["params"]["state"] == "idle")
+        _recv_until(reader, proc, lambda m: m.get("method") == "speak")
+        _recv_until(reader, proc, lambda m: m.get("method") == "overlay_state" and m["params"]["state"] == "idle")
 
         # 7. shutdown -> clean exit code 0
         _send(
@@ -236,10 +272,10 @@ def test_e2e_stdio_full_conversation_and_confirmation() -> None:
                 "params": {"timeout_ms": 3000},
             },
         )
-        shut_resp, _ = _recv_until(proc, lambda m: m.get("id") == "s1")
+        shut_resp, _ = _recv_until(reader, proc, lambda m: m.get("id") == "s1")
         assert shut_resp["result"]["bye"] is True
 
-        exit_code = proc.wait(timeout=5)
+        exit_code = proc.wait(timeout=10)
         assert exit_code == 0
     finally:
         if proc.poll() is None:

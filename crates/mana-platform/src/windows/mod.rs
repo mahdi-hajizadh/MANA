@@ -76,10 +76,12 @@ impl SystemBackend for WindowsBackend {
     }
 
     fn lock_screen(&self) -> PlatformResult<()> {
+        tracing::debug!("windows: locking workstation");
         system::lock_screen()
     }
 
     fn power_action(&self, action: PowerAction, confirmed: bool) -> PlatformResult<()> {
+        tracing::debug!(?action, confirmed, "windows: power action requested");
         system::power_action(action, confirmed)
     }
 

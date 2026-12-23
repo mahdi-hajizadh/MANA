@@ -37,6 +37,8 @@ impl SidecarClient {
         let mut cmd = Command::new(python);
         cmd.args(["-m", "mana_sidecar", "--mock"])
             .env("PYTHONPATH", &sidecar_dir)
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

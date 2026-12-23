@@ -27,7 +27,22 @@ def _load_config(path: str | None) -> dict[str, Any]:
         return {}
 
 
+def _ensure_utf8_stdio() -> None:
+    """Force UTF-8 stdio so Persian JSON-RPC never hits Windows cp1252."""
+    for stream, err_mode in (
+        (sys.stdin, "strict"),
+        (sys.stdout, "strict"),
+        (sys.stderr, "replace"),
+    ):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors=err_mode)
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     # Configure logging strictly to stderr BEFORE importing/running anything else
     # so stdout remains 100% pure NDJSON JSON-RPC frames.
     parser = argparse.ArgumentParser(description="Mana v1.0 AI & speech sidecar")

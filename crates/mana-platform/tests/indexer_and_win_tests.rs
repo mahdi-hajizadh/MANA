@@ -168,8 +168,18 @@ fn indexer_ranks_exact_prefix_filename_path_and_mtime() {
     let newer = write_file(tmp2.path(), "report_new.txt", "new");
     let now = SystemTime::now();
     let old_time = now - Duration::from_secs(3600);
-    fs::File::open(&older).unwrap().set_modified(old_time).unwrap();
-    fs::File::open(&newer).unwrap().set_modified(now).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&older)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&newer)
+        .unwrap()
+        .set_modified(now)
+        .unwrap();
 
     let ordered = FileIndexer::new(vec![tmp2.path().to_path_buf()])
         .search("report", None, 10)
