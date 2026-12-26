@@ -167,6 +167,7 @@ ACTION_VERBS: tuple[str, ...] = (
     "ستینگ",
     "بخواب",
     "خواباند",
+    "حالت خواب",
     "خاموش کن سیستم",
     "سیستم رو خاموش",
     "ری استارت",
@@ -175,12 +176,16 @@ ACTION_VERBS: tuple[str, ...] = (
     "بنویس",
     "تایپ",
     "جستجو کن",
+    "از اینترنت",
+    "از وب",
     "بگو کیه",
     "بگو چیه",
     # v1.1 on-demand screen awareness, visual guide & GUI automation
     "روی صفحه",
     "رو صفحه",
     "تو صفحه",
+    "متن صفحه",
+    "متن روی صفحه",
     "صفحه رو ببین",
     "صفحه نمایش",
     "این ارور",
@@ -230,6 +235,9 @@ ACTION_APPS: tuple[str, ...] = (
     "دیسکورد",
     "یوتیوب",
     "واتساپ",
+    "ماشین حساب",
+    "وی اس کد",
+    "ویژوال استودیو",
     "edge",
     "اج",
 )
@@ -353,6 +361,8 @@ def wants_quit(text: str) -> bool:
 
 def wants_stop(text: str) -> bool:
     t = normalize(text)
+    if "قطع کن" in t and any(w in t for w in ("موزیک", "آهنگ", "صدا", "ولوم", "پخش")):
+        return False
     return any(w in t for w in STOP_PHRASES)
 
 
@@ -368,7 +378,7 @@ def looks_like_action(text: str) -> bool:
     if any(v in t for v in ACTION_VERBS):
         return True
     if any(a in t for a in ACTION_APPS) and any(
-        w in t for w in ("باز", "ببند", "بیار", "بزن", "کن")
+        w in t for w in ("باز", "ببند", "بیار", "بزن", "اجرا", "کن")
     ):
         return True
     if any(w in t for w in ("بازش کن", "ببندش", "همونو", "همینو", "اونو")):

@@ -188,7 +188,7 @@ def clean_create_name(name: str) -> str:
 
 
 def extract_filename_from_persian(text: str) -> str | None:
-    """Extract an explicit spoken file name such as «اسمش گزارش»."""
+    """Extract an explicit spoken file name such as «اسمش گزارش» or «فایل گزارش رو»."""
     t = (text or "").strip()
     patterns = (
         r"اسمش\s*(?:بزار|بذار|بگذار)?\s*([^\s.]+)",
@@ -196,6 +196,7 @@ def extract_filename_from_persian(text: str) -> str | None:
         r"به\s+اسم\s+([^\s.]+)",
         r"با\s+اسم\s+([^\s.]+)",
         r"اسم\s+([^\s.]+)",
+        r"فایل\s+([^\s.]+)(?:\s+(?:رو|را))?",
     )
     for pat in patterns:
         match = re.search(pat, t, re.IGNORECASE)

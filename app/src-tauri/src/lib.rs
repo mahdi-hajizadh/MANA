@@ -16,7 +16,7 @@ use mana_platform::{
 };
 use mana_protocol::InterruptReason;
 use settings::AppSettings;
-use sidecar::{AudioActivitySink, SidecarSupervisor, EVENT_AUDIO_STATUS, VISUAL_GUIDE_WINDOW};
+use sidecar::{AudioActivitySink, SidecarSupervisor, EVENT_AUDIO_STATUS};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
@@ -152,7 +152,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec![]),
+            Some(vec!["--minimized"]),
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
@@ -212,16 +212,16 @@ pub fn run() {
                 escape_monitor: escape_monitor_arc,
             });
 
-            // Keep the visual-guide overlay click-through until a dry_run_click card arrives.
-            if let Some(guide) = app.get_webview_window(VISUAL_GUIDE_WINDOW) {
-                let _ = guide.set_ignore_cursor_events(true);
-            }
-
             tray::setup_tray(app.handle())?;
 
-            // Show main window on first run; otherwise keep app quiet in system tray.
+            // Open the main window when launched interactively; autostart passes `--minimized`.
+            // Note: never call `set_ignore_cursor_events(true)` on hidden GTK windows —
+            // tao panics on unrealized Linux windows (window.window().unwrap()).
+            let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "--tray");
             if show_onboarding_on_launch {
                 tray::open_main_window(app.handle(), "onboarding");
+            } else if !start_minimized {
+                tray::open_main_window(app.handle(), "settings");
             }
 
             // Spawn Python AI sidecar asynchronously so UI launches immediately.

@@ -829,7 +829,8 @@ impl SidecarSupervisor {
             return;
         };
         if is_empty {
-            let _ = win.set_ignore_cursor_events(true);
+            // Only hide — calling set_ignore_cursor_events(true) on a hidden/unrealized
+            // GTK window panics inside tao (`window.window().unwrap()`).
             let _ = win.hide();
             return;
         }
@@ -837,8 +838,11 @@ impl SidecarSupervisor {
             let _ = win.set_position(*monitor.position());
             let _ = win.set_size(*monitor.size());
         }
-        let _ = win.set_ignore_cursor_events(ignore_cursor_events);
+        // Show FIRST so GTK realizes the native GdkWindow before setting input region.
         let _ = win.show();
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.set_ignore_cursor_events(ignore_cursor_events);
+        }
     }
 
     /// Clears all active visual guide annotations and restores click-through hidden state.

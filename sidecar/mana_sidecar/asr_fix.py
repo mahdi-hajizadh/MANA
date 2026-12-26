@@ -15,6 +15,14 @@ _FIXES: tuple[tuple[str, str], ...] = (
     ("دسکتاب", "دسکتاپ"),
     ("دکستاپ", "دسکتاپ"),
     ("دکستاب", "دسکتاپ"),
+    ("پو شه", "پوشه"),
+    ("گوگل کرم", "گوگل کروم"),
+    ("استدیو", "استودیو"),
+    ("یوتوب", "یوتیوب"),
+    ("باطری", "باتری"),
+    ("سفحه", "صفحه"),
+    ("در صد", "درصد"),
+    ("باس کن", "باز کن"),
 )
 
 
@@ -27,6 +35,8 @@ def fix_asr(text: str) -> str:
     for bad, good in _FIXES:
         if bad in t:
             t = t.replace(bad, good)
+    # Word-boundary repair for "سدا" -> "صدا" (avoiding substrings inside other words).
+    t = re.sub(r"(?<!\w)سدا(?!\w)", "صدا", t)
     # Recognize the screen-lock command when a consonant is misheard.
     if re.search(r"صفحه.{0,8}[غقگ]فل", t) or re.search(r"[غقگ]فل\s*کن", t):
         t = re.sub(r"[غقگ]فل", "قفل", t)
