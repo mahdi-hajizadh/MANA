@@ -118,14 +118,14 @@ pub fn default_catalog() -> Vec<ModelSpec> {
         },
         ModelSpec {
             id: "hey-mana-onnx".to_string(),
-            name: "Hey Mana Wake Word (ONNX)".to_string(),
-            description: "تشخیص سبک و کم‌مصرف عبارت بیداری «هی مانا» در پس‌زمینه".to_string(),
+            name: "Wake Word ONNX (openWakeWord)".to_string(),
+            description: "تشخیص سبک و کم‌مصرف کلمه بیداری در پس‌زمینه (openWakeWord ONNX)".to_string(),
             category: ModelCategory::Wake,
             filename: "hey_mana.onnx".to_string(),
-            url: "https://github.com/mahdi-hajizadh/MANA/releases/latest/download/hey_mana.onnx"
+            url: "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/hey_jarvis_v0.1.onnx"
                 .to_string(),
             sha256: None,
-            size_bytes: 2_400_000,
+            size_bytes: 1_330_000,
         },
     ]
 }

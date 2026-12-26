@@ -82,7 +82,7 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
           <Orb state={testingWake ? "listening" : "idle"} size={36} />
           <div>
             <h1>راه‌اندازی اولیه مانا</h1>
-            <p className="muted">نسخه ۱.۰ — دستیار صوتی فارسی</p>
+            <p className="muted">نسخه ۱.۲ — دستیار صوتی فارسی</p>
           </div>
         </div>
         <div className="stepper">
