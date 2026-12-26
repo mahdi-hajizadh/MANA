@@ -1,17 +1,21 @@
 //! Unit and contract tests for `mana-protocol`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use mana_protocol::methods::{self, is_sensitive_tool, SENSITIVE_TOOLS};
+use mana_protocol::methods::{self, is_gui_tool, is_sensitive_tool, GUI_TOOLS, SENSITIVE_TOOLS};
 use mana_protocol::{
     decode_line, encode_line, error_codes, generate_protocol_schema_json, CancelParams,
     ConfigUpdateParams, ConfigUpdateResult, ConfirmRequestParams, ConfirmResponseParams,
-    HardwareInfo, HealthParams, HealthResult, JsonRpcError, JsonRpcNotification, JsonRpcRequest,
-    JsonRpcResponse, OverlayState, OverlayStateParams, ProtocolError, ProviderInfo, RpcId,
-    RpcMessage, ShutdownParams, ShutdownResult, SpeakParams, ToolCallParams, ToolResultPayload,
-    TranscriptParams, UtteranceAudioParams, UtteranceAudioResult, WakeDetectedParams,
-    JSONRPC_VERSION, PROTOCOL_VERSION,
+    HardwareInfo, HealthParams, HealthResult, InterruptParams, InterruptReason, InterruptResult,
+    JsonRpcError, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, ListMcpToolsParams,
+    ListMcpToolsResult, McpServerConfig, McpServerStatus, McpStatusParams, McpStatusResult,
+    McpToolDescriptor, McpTransport, OverlayState, OverlayStateParams, ProtocolError,
+    ProviderInfo, RpcId, RpcMessage, ShutdownParams, ShutdownResult, SpeakParams, ToolCallParams,
+    ToolResultPayload, TranscriptParams, UtteranceAudioParams, UtteranceAudioResult, VisionConfig,
+    VisualAnnotationItem, VisualAnnotationKind, VisualAnnotationOp, VisualAnnotationParams,
+    WakeDetectedParams, JSONRPC_VERSION, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -50,7 +54,7 @@ fn constants_and_error_codes_match_spec() {
     assert_eq!(error_codes::name(-32004), Some("MODEL_NOT_READY"));
     assert_eq!(error_codes::name(-99999), None);
 
-    assert_eq!(methods::ALL.len(), 13);
+    assert_eq!(methods::ALL.len(), 17);
     for expected in [
         "health",
         "config_update",
@@ -65,12 +69,29 @@ fn constants_and_error_codes_match_spec() {
         "speak",
         "cancel",
         "shutdown",
+        "visual_annotation",
+        "interrupt",
+        "mcp_status",
+        "list_mcp_tools",
     ] {
         assert!(
             methods::ALL.contains(&expected),
             "missing method {expected} in methods::ALL"
         );
     }
+
+    for gui_tool in [
+        "capture_screen",
+        "inspect_ui_tree",
+        "get_cursor_position",
+        "click_at",
+        "scroll_at",
+        "press_key_combo",
+    ] {
+        assert!(GUI_TOOLS.contains(&gui_tool), "missing gui tool {gui_tool}");
+        assert!(is_gui_tool(gui_tool));
+    }
+    assert!(!is_gui_tool("set_volume"));
 
     for tool in [
         "close_app",
@@ -140,6 +161,8 @@ fn round_trip_config_update() {
         llm_base_url: "http://127.0.0.1:11434".to_owned(),
         openai_api_key: None,
         wake_word: "hey_mana".to_owned(),
+        vision: None,
+        mcp_servers: None,
     };
     let req = JsonRpcRequest::typed(42_i64, methods::CONFIG_UPDATE, &params).unwrap();
     let RpcMessage::Request(parsed) = round_trip_message(&RpcMessage::Request(req)) else {
@@ -147,6 +170,27 @@ fn round_trip_config_update() {
     };
     assert_eq!(parsed.id, RpcId::Number(42));
     assert_eq!(parsed.parse_params::<ConfigUpdateParams>().unwrap(), params);
+    // Optional v1.1 fields omitted when None (wire-compatible with v1.0)
+    assert!(parsed.params.get("vision").is_none());
+    assert!(parsed.params.get("mcp_servers").is_none());
+
+    // Backward-compatibility: v1.0 JSON without vision/mcp_servers still deserializes
+    let legacy_json = json!({
+        "language": "fa",
+        "stt_model": "small",
+        "stt_device": "auto",
+        "tts_provider": "piper",
+        "piper_model_path": null,
+        "llm_provider": "ollama",
+        "llm_model": "qwen3:8b",
+        "chat_model": "partai/dorna-llama3:8b-instruct-q4_0",
+        "llm_base_url": "http://127.0.0.1:11434",
+        "openai_api_key": null,
+        "wake_word": "hey_mana"
+    });
+    let legacy_parsed: ConfigUpdateParams = serde_json::from_value(legacy_json).unwrap();
+    assert!(legacy_parsed.vision.is_none());
+    assert!(legacy_parsed.mcp_servers.is_none());
 
     let res = ConfigUpdateResult { applied: true };
     let resp = JsonRpcResponse::ok_typed(42_i64, &res).unwrap();
@@ -156,6 +200,272 @@ fn round_trip_config_update() {
     assert_eq!(
         parsed_resp.parse_result::<ConfigUpdateResult>().unwrap(),
         res
+    );
+}
+
+#[test]
+fn round_trip_config_update_with_v1_1_vision_and_mcp() {
+    let mut env = BTreeMap::new();
+    env.insert("GITHUB_TOKEN".to_owned(), "secret".to_owned());
+    let mut headers = BTreeMap::new();
+    headers.insert("Authorization".to_owned(), "Bearer tok".to_owned());
+
+    let params = ConfigUpdateParams {
+        language: "fa".to_owned(),
+        stt_model: "small".to_owned(),
+        stt_device: "auto".to_owned(),
+        tts_provider: "piper".to_owned(),
+        piper_model_path: None,
+        llm_provider: "ollama".to_owned(),
+        llm_model: "qwen3:8b".to_owned(),
+        chat_model: "partai/dorna-llama3:8b-instruct-q4_0".to_owned(),
+        llm_base_url: "http://127.0.0.1:11434".to_owned(),
+        openai_api_key: None,
+        wake_word: "hey_mana".to_owned(),
+        vision: Some(VisionConfig::default()),
+        mcp_servers: Some(vec![
+            McpServerConfig {
+                id: "github".to_owned(),
+                name: "GitHub".to_owned(),
+                transport: McpTransport::Stdio,
+                command: Some("npx".to_owned()),
+                args: vec!["-y".to_owned(), "@modelcontextprotocol/server-github".to_owned()],
+                env,
+                url: None,
+                headers: BTreeMap::new(),
+                enabled: true,
+                require_confirmation: true,
+                trusted_tools: vec!["list_issues".to_owned()],
+                timeout_s: 25.0,
+            },
+            McpServerConfig {
+                id: "notes".to_owned(),
+                name: "Notes".to_owned(),
+                transport: McpTransport::Http,
+                command: None,
+                args: vec![],
+                env: BTreeMap::new(),
+                url: Some("http://127.0.0.1:8787/mcp".to_owned()),
+                headers,
+                enabled: false,
+                require_confirmation: true,
+                trusted_tools: vec![],
+                timeout_s: 15.0,
+            },
+        ]),
+    };
+    let req = JsonRpcRequest::typed("cfg-v11", methods::CONFIG_UPDATE, &params).unwrap();
+    let RpcMessage::Request(parsed) = round_trip_message(&RpcMessage::Request(req)) else {
+        panic!("expected request");
+    };
+    assert_eq!(parsed.parse_params::<ConfigUpdateParams>().unwrap(), params);
+}
+
+#[test]
+fn round_trip_visual_annotation() {
+    let params = VisualAnnotationParams {
+        op: VisualAnnotationOp::Show,
+        annotations: vec![
+            VisualAnnotationItem {
+                id: "ann-1".to_owned(),
+                kind: VisualAnnotationKind::Box,
+                x: 100.0,
+                y: 200.0,
+                width: Some(180.0),
+                height: Some(48.0),
+                screen_width: 1920,
+                screen_height: 1080,
+                normalized: false,
+                label: Some("دکمه ارسال".to_owned()),
+                color: Some("#38bdf8".to_owned()),
+                duration_ms: Some(4000),
+                request_id: None,
+                action_summary: None,
+                risk_level: None,
+            },
+            VisualAnnotationItem {
+                id: "ann-dry-1".to_owned(),
+                kind: VisualAnnotationKind::DryRunClick,
+                x: 0.5,
+                y: 0.75,
+                width: Some(0.08),
+                height: Some(0.05),
+                screen_width: 1920,
+                screen_height: 1080,
+                normalized: true,
+                label: Some("ارسال".to_owned()),
+                color: Some("#f59e0b".to_owned()),
+                duration_ms: None,
+                request_id: Some("cfm-dry-001".to_owned()),
+                action_summary: Some("کلیک روی دکمه ارسال".to_owned()),
+                risk_level: Some("high".to_owned()),
+            },
+        ],
+        clear_ids: None,
+        screen_width: Some(1920),
+        screen_height: Some(1080),
+    };
+    let notif = JsonRpcNotification::typed(methods::VISUAL_ANNOTATION, &params).unwrap();
+    let RpcMessage::Notification(parsed) = round_trip_message(&RpcMessage::Notification(notif))
+    else {
+        panic!("expected notification");
+    };
+    assert_eq!(
+        parsed.parse_params::<VisualAnnotationParams>().unwrap(),
+        params
+    );
+
+    let clear_params = VisualAnnotationParams {
+        op: VisualAnnotationOp::Clear,
+        annotations: vec![],
+        clear_ids: Some(vec!["ann-1".to_owned()]),
+        screen_width: None,
+        screen_height: None,
+    };
+    let clear_notif =
+        JsonRpcNotification::typed(methods::VISUAL_ANNOTATION, &clear_params).unwrap();
+    let RpcMessage::Notification(parsed_clear) =
+        round_trip_message(&RpcMessage::Notification(clear_notif))
+    else {
+        panic!("expected notification");
+    };
+    assert_eq!(
+        parsed_clear.parse_params::<VisualAnnotationParams>().unwrap(),
+        clear_params
+    );
+
+    // Check enum string values
+    assert_eq!(
+        serde_json::to_value(VisualAnnotationKind::CursorTarget).unwrap(),
+        json!("cursor_target")
+    );
+    assert_eq!(
+        serde_json::to_value(VisualAnnotationKind::DryRunClick).unwrap(),
+        json!("dry_run_click")
+    );
+    assert_eq!(
+        serde_json::to_value(VisualAnnotationOp::Append).unwrap(),
+        json!("append")
+    );
+}
+
+#[test]
+fn round_trip_interrupt_request_and_notification() {
+    for (reason, expected_str) in [
+        (InterruptReason::BargeIn, "barge_in"),
+        (InterruptReason::KillSwitch, "kill_switch"),
+        (InterruptReason::UserCancel, "user_cancel"),
+        (InterruptReason::EscDoubleTap, "esc_double_tap"),
+    ] {
+        assert_eq!(serde_json::to_value(reason).unwrap(), json!(expected_str));
+    }
+
+    let params = InterruptParams {
+        reason: InterruptReason::EscDoubleTap,
+        cancel_tts: true,
+        cancel_actions: true,
+        clear_annotations: true,
+        next_overlay_state: Some(OverlayState::Idle),
+    };
+    let req = JsonRpcRequest::typed("int-1", methods::INTERRUPT, &params).unwrap();
+    let RpcMessage::Request(parsed_req) = round_trip_message(&RpcMessage::Request(req)) else {
+        panic!("expected request");
+    };
+    assert_eq!(parsed_req.parse_params::<InterruptParams>().unwrap(), params);
+
+    let res = InterruptResult {
+        interrupted: true,
+        reason: InterruptReason::EscDoubleTap,
+        cancelled_utterances: 1,
+        cancelled_actions: 2,
+        cleared_annotations: true,
+        overlay_state: OverlayState::Idle,
+    };
+    let resp = JsonRpcResponse::ok_typed("int-1", &res).unwrap();
+    let RpcMessage::Response(parsed_resp) = round_trip_message(&RpcMessage::Response(resp)) else {
+        panic!("expected response");
+    };
+    assert_eq!(parsed_resp.parse_result::<InterruptResult>().unwrap(), res);
+
+    // Defaults apply when only `reason` is provided
+    let minimal: InterruptParams = serde_json::from_value(json!({ "reason": "barge_in" })).unwrap();
+    assert!(minimal.cancel_tts);
+    assert!(minimal.cancel_actions);
+    assert!(minimal.clear_annotations);
+    assert!(minimal.next_overlay_state.is_none());
+}
+
+#[test]
+fn round_trip_mcp_status_and_list_tools() {
+    let status_req =
+        JsonRpcRequest::typed("mcp-s1", methods::MCP_STATUS, &McpStatusParams {}).unwrap();
+    let RpcMessage::Request(parsed_req) = round_trip_message(&RpcMessage::Request(status_req))
+    else {
+        panic!("expected request");
+    };
+    assert_eq!(
+        parsed_req.parse_params::<McpStatusParams>().unwrap(),
+        McpStatusParams {}
+    );
+
+    let status_res = McpStatusResult {
+        servers: vec![McpServerStatus {
+            id: "github".to_owned(),
+            name: "GitHub".to_owned(),
+            transport: McpTransport::Stdio,
+            enabled: true,
+            connected: true,
+            tool_count: 3,
+            error: None,
+        }],
+        total_tools: 3,
+    };
+    let status_resp = JsonRpcResponse::ok_typed("mcp-s1", &status_res).unwrap();
+    let RpcMessage::Response(parsed_resp) = round_trip_message(&RpcMessage::Response(status_resp))
+    else {
+        panic!("expected response");
+    };
+    assert_eq!(
+        parsed_resp.parse_result::<McpStatusResult>().unwrap(),
+        status_res
+    );
+
+    let list_params = ListMcpToolsParams {
+        server_id: Some("github".to_owned()),
+    };
+    let list_req =
+        JsonRpcRequest::typed("mcp-l1", methods::LIST_MCP_TOOLS, &list_params).unwrap();
+    let RpcMessage::Request(parsed_list_req) = round_trip_message(&RpcMessage::Request(list_req))
+    else {
+        panic!("expected request");
+    };
+    assert_eq!(
+        parsed_list_req.parse_params::<ListMcpToolsParams>().unwrap(),
+        list_params
+    );
+
+    let list_res = ListMcpToolsResult {
+        tools: vec![McpToolDescriptor {
+            namespaced_name: "mcp__github__list_issues".to_owned(),
+            server_id: "github".to_owned(),
+            name: "list_issues".to_owned(),
+            description: "List repository issues".to_owned(),
+            requires_confirmation: false,
+            read_only_hint: Some(true),
+            input_schema: json!({ "type": "object", "properties": {} }),
+        }],
+    };
+    let list_resp = JsonRpcResponse::ok_typed("mcp-l1", &list_res).unwrap();
+    let RpcMessage::Response(parsed_list_resp) =
+        round_trip_message(&RpcMessage::Response(list_resp))
+    else {
+        panic!("expected response");
+    };
+    assert_eq!(
+        parsed_list_resp
+            .parse_result::<ListMcpToolsResult>()
+            .unwrap(),
+        list_res
     );
 }
 
@@ -543,6 +853,22 @@ fn committed_schema_matches_live_generated_schema() {
         "CancelParams",
         "ShutdownParams",
         "ShutdownResult",
+        "VisionConfig",
+        "McpTransport",
+        "McpServerConfig",
+        "VisualAnnotationOp",
+        "VisualAnnotationKind",
+        "VisualAnnotationItem",
+        "VisualAnnotationParams",
+        "InterruptReason",
+        "InterruptParams",
+        "InterruptResult",
+        "McpStatusParams",
+        "McpServerStatus",
+        "McpStatusResult",
+        "ListMcpToolsParams",
+        "McpToolDescriptor",
+        "ListMcpToolsResult",
     ] {
         assert!(
             defs.contains_key(expected),

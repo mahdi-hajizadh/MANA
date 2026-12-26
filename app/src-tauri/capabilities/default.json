@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default permissions for Mana main and overlay windows",
-  "windows": ["main", "overlay"],
+  "description": "Default permissions for Mana main, overlay, and visual-guide windows",
+  "windows": ["main", "overlay", "visual-guide"],
   "permissions": [
     "core:default",
     "core:event:default",
@@ -10,6 +10,7 @@
     "core:window:allow-show",
     "core:window:allow-hide",
     "core:window:allow-set-focus",
+    "core:window:allow-set-ignore-cursor-events",
     "autostart:default",
     "updater:default"
   ]

@@ -7,10 +7,17 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import wave
 from pathlib import Path
 
-from .base import SynthResult, TtsProvider, cleanup_temp_file, normalize_for_speech
+from .base import (
+    SynthResult,
+    TtsCancelledError,
+    TtsProvider,
+    cleanup_temp_file,
+    normalize_for_speech,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +39,19 @@ class PiperTtsProvider(TtsProvider):
         self.length_scale = length_scale
         self.timeout_s = timeout_s
         self._python_voice: object | None = None
+        self._proc_lock = threading.Lock()
+        self._active_proc: subprocess.Popen[bytes] | None = None
+
+    def cancel(self) -> None:
+        """Terminate any active Piper CLI subprocess immediately."""
+        with self._proc_lock:
+            proc = self._active_proc
+        if proc is None:
+            return
+        try:
+            proc.terminate()
+        except Exception:
+            pass
 
     @property
     def name(self) -> str:
@@ -72,25 +92,92 @@ class PiperTtsProvider(TtsProvider):
             cmd.extend(["--length_scale", str(self.length_scale)])
         return cmd
 
-    def _synth_via_cli(self, text: str, output_wav: str) -> None:
+    def _synth_via_cli(
+        self,
+        text: str,
+        output_wav: str,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
         cmd = self.build_command(output_wav)
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.run(
-            cmd,
-            input=text.encode("utf-8"),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            timeout=self.timeout_s,
-            check=False,
-            creationflags=creationflags,
-        )
-        if proc.returncode != 0:
-            detail = proc.stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"Piper CLI failed ({proc.returncode}): {detail}")
+        if cancel_event is None:
+            proc = subprocess.run(
+                cmd,
+                input=text.encode("utf-8"),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=self.timeout_s,
+                check=False,
+                creationflags=creationflags,
+            )
+            if proc.returncode != 0:
+                detail = proc.stderr.decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"Piper CLI failed ({proc.returncode}): {detail}")
+        else:
+            if cancel_event.is_set():
+                raise TtsCancelledError("Piper TTS cancelled before start")
+            popen = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                creationflags=creationflags,
+            )
+            with self._proc_lock:
+                self._active_proc = popen
+            try:
+                if popen.stdin is not None:
+                    popen.stdin.write(text.encode("utf-8"))
+                    popen.stdin.close()
+                deadline = threading.Event()
+                timed_out = False
+                import time as _time
+
+                start = _time.monotonic()
+                while popen.poll() is None:
+                    if cancel_event.is_set():
+                        try:
+                            popen.terminate()
+                            popen.wait(timeout=1.0)
+                        except Exception:
+                            try:
+                                popen.kill()
+                            except Exception:
+                                pass
+                        raise TtsCancelledError("Piper TTS cancelled")
+                    if _time.monotonic() - start > self.timeout_s:
+                        timed_out = True
+                        try:
+                            popen.kill()
+                        except Exception:
+                            pass
+                        break
+                    deadline.wait(0.05)
+                if timed_out:
+                    raise TimeoutError(f"Piper CLI timed out after {self.timeout_s}s")
+                if cancel_event.is_set():
+                    raise TtsCancelledError("Piper TTS cancelled")
+                stderr_bytes = popen.stderr.read() if popen.stderr is not None else b""
+                if popen.returncode != 0:
+                    detail = stderr_bytes.decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(f"Piper CLI failed ({popen.returncode}): {detail}")
+            finally:
+                with self._proc_lock:
+                    if self._active_proc is popen:
+                        self._active_proc = None
         if not os.path.isfile(output_wav) or os.path.getsize(output_wav) == 0:
             raise RuntimeError("Piper CLI produced an empty WAV file")
 
-    def _synth_via_python(self, text: str, output_wav: str) -> None:
+    def _synth_via_python(
+        self,
+        text: str,
+        output_wav: str,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsCancelledError("Piper TTS cancelled")
         from piper.voice import PiperVoice  # type: ignore[import-not-found]
 
         if self._python_voice is None:
@@ -100,11 +187,22 @@ class PiperTtsProvider(TtsProvider):
                 if os.path.isfile(candidate):
                     cfg = candidate
             self._python_voice = PiperVoice.load(self.model_path, config_path=cfg)
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsCancelledError("Piper TTS cancelled")
         voice = self._python_voice
         with wave.open(output_wav, "wb") as wav_file:
             voice.synthesize(text, wav_file)  # type: ignore[attr-defined]
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsCancelledError("Piper TTS cancelled")
 
-    def synthesize(self, text: str) -> SynthResult:
+    def synthesize(
+        self,
+        text: str,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> SynthResult:
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsCancelledError("Piper TTS cancelled")
         spoken = normalize_for_speech(text)
         if not spoken:
             return SynthResult(provider=self.name, text="")
@@ -115,11 +213,13 @@ class PiperTtsProvider(TtsProvider):
         os.close(fd)
         try:
             if self.resolve_binary():
-                self._synth_via_cli(spoken, wav_path)
+                self._synth_via_cli(spoken, wav_path, cancel_event=cancel_event)
             elif self._python_api_available():
-                self._synth_via_python(spoken, wav_path)
+                self._synth_via_python(spoken, wav_path, cancel_event=cancel_event)
             else:
                 raise RuntimeError("Neither piper CLI binary nor piper-tts package is available")
+            if cancel_event is not None and cancel_event.is_set():
+                raise TtsCancelledError("Piper TTS cancelled")
             return SynthResult(
                 provider=self.name,
                 text=spoken,

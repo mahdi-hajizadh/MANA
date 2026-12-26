@@ -16,6 +16,7 @@ from mana_sidecar.llm import (  # noqa: E402
     OllamaProvider,
     OpenAICompatibleProvider,
     create_llm_provider,
+    merge_tool_schemas,
 )
 
 
@@ -138,3 +139,36 @@ def test_factory_creates_expected_providers() -> None:
     assert create_llm_provider(provider="openai_compatible").name == "openai-compatible"
     assert create_llm_provider(provider="openrouter", base_url="https://openrouter.ai/api/v1").name == "openai-compatible"
     assert create_llm_provider(provider="lmstudio", base_url="http://127.0.0.1:1234/v1").name == "openai-compatible"
+
+
+def test_v1_1_tool_schemas_and_merge_deduplication() -> None:
+    names = {s["function"]["name"] for s in TOOL_SCHEMAS}
+    for expected in (
+        "describe_screen",
+        "guide_on_screen",
+        "gui_click",
+        "gui_scroll",
+        "gui_key_combo",
+        "capture_screen",
+        "inspect_ui_tree",
+        "click_at",
+        "scroll_at",
+        "press_key_combo",
+    ):
+        assert expected in names
+
+    extra = [
+        {
+            "type": "function",
+            "function": {"name": "open_app", "description": "dup should be ignored", "parameters": {"type": "object"}},
+        },
+        {
+            "type": "function",
+            "function": {"name": "mcp__demo__ping", "description": "ping", "parameters": {"type": "object"}},
+        },
+    ]
+    merged = merge_tool_schemas(TOOL_SCHEMAS, extra)
+    merged_names = [s["function"]["name"] for s in merged]
+    assert merged_names.count("open_app") == 1
+    assert "mcp__demo__ping" in merged_names
+    assert len(merged) == len(TOOL_SCHEMAS) + 1

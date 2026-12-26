@@ -3,6 +3,7 @@ use crate::settings::{self, AppSettings};
 use crate::sidecar::SidecarHealth;
 use crate::AppState;
 use mana_platform::PlatformCapabilities;
+use mana_protocol::{InterruptReason, InterruptResult, ListMcpToolsResult, McpStatusResult};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, State};
@@ -113,6 +114,10 @@ pub async fn save_settings(
 ) -> Result<AppSettings, String> {
     settings::save_settings(&settings)?;
     *state.settings.lock().await = settings.clone();
+
+    if let Ok(mut detector) = state.kill_switch.lock() {
+        detector.set_config(settings.kill_switch.clone());
+    }
 
     // Sync OS autostart preference cleanly.
     let autolaunch = app.autolaunch();
@@ -231,4 +236,52 @@ pub async fn test_wake_word(state: State<'_, AppState>) -> Result<WakeTestResult
         confidence,
         message_fa,
     })
+}
+
+#[tauri::command]
+pub async fn clear_visual_annotations(state: State<'_, AppState>) -> Result<(), String> {
+    state.sidecar.clear_visual_annotations();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn trigger_interrupt(
+    state: State<'_, AppState>,
+    reason: InterruptReason,
+) -> Result<InterruptResult, String> {
+    Ok(state.sidecar.send_interrupt(reason).await)
+}
+
+#[tauri::command]
+pub async fn record_kill_switch_key(
+    state: State<'_, AppState>,
+    key: String,
+) -> Result<Option<InterruptResult>, String> {
+    let triggered = match state.kill_switch.lock() {
+        Ok(mut detector) => detector.record_key(&key),
+        Err(_) => return Err("kill-switch detector lock poisoned".to_string()),
+    };
+    if triggered {
+        Ok(Some(
+            state
+                .sidecar
+                .send_interrupt(InterruptReason::EscDoubleTap)
+                .await,
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub async fn get_mcp_status(state: State<'_, AppState>) -> Result<McpStatusResult, String> {
+    state.sidecar.get_mcp_status().await
+}
+
+#[tauri::command]
+pub async fn list_mcp_tools(
+    state: State<'_, AppState>,
+    server_id: Option<String>,
+) -> Result<ListMcpToolsResult, String> {
+    state.sidecar.list_mcp_tools(server_id).await
 }

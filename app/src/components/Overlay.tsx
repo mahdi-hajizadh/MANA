@@ -1,7 +1,14 @@
-import { useEffect, useState } from "react";
-import { isTauriRuntime, respondConfirmation, safeListen } from "../tauri";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  isTauriRuntime,
+  respondConfirmation,
+  safeListen,
+  triggerInterrupt,
+} from "../tauri";
 import type {
   ConfirmRequestPayload,
+  InterruptEventPayload,
+  InterruptReason,
   OverlayPayload,
   OverlayState,
   TranscriptPayload,
@@ -26,6 +33,19 @@ const ALL_STATES: OverlayState[] = [
   "error",
 ];
 
+const ACTIVE_CANCELABLE_STATES = new Set<OverlayState>([
+  "thinking",
+  "speaking",
+  "confirm",
+]);
+
+const DOUBLE_ESC_WINDOW_MS = 800;
+
+interface InterruptBadgeState {
+  label: string;
+  tone: "barge" | "kill" | "cancel";
+}
+
 export function Overlay() {
   const [payload, setPayload] = useState<OverlayPayload>({
     state: "idle",
@@ -33,12 +53,85 @@ export function Overlay() {
     body: "بگو «هی مانا» تا شروع کنیم",
   });
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [interruptBusy, setInterruptBusy] = useState(false);
+  const [interruptBadge, setInterruptBadge] =
+    useState<InterruptBadgeState | null>(null);
+  const badgeTimerRef = useRef<number | null>(null);
+  const lastEscTimeRef = useRef<number>(0);
   const preview = !isTauriRuntime();
+
+  const flashInterruptBadge = useCallback(
+    (reason: InterruptReason, customLabel?: string | null) => {
+      if (badgeTimerRef.current !== null) {
+        window.clearTimeout(badgeTimerRef.current);
+      }
+      if (reason === "barge_in") {
+        setInterruptBadge({
+          label: customLabel || "قطع مکالمه (Barge-in)",
+          tone: "barge",
+        });
+      } else if (reason === "kill_switch" || reason === "esc_double_tap") {
+        setInterruptBadge({
+          label: customLabel || "توقف اضطراری (Esc×2)",
+          tone: "kill",
+        });
+      } else {
+        setInterruptBadge({
+          label: customLabel || "متوقف شد",
+          tone: "cancel",
+        });
+      }
+      badgeTimerRef.current = window.setTimeout(() => {
+        setInterruptBadge(null);
+        badgeTimerRef.current = null;
+      }, 2600);
+    },
+    [],
+  );
+
+  const handleInterrupt = useCallback(
+    async (reason: InterruptReason) => {
+      if (interruptBusy) return;
+      setInterruptBusy(true);
+      try {
+        const res = await triggerInterrupt(reason);
+        setConfirmBusy(false);
+        flashInterruptBadge(reason);
+        const nextState =
+          res.overlay_state || (reason === "barge_in" ? "listening" : "idle");
+        setPayload({
+          state: nextState,
+          title:
+            reason === "barge_in"
+              ? "گوش می‌دهم…"
+              : reason === "esc_double_tap" || reason === "kill_switch"
+                ? "توقف اضطراری انجام شد"
+                : "عملیات متوقف شد",
+          body:
+            reason === "barge_in"
+              ? "صحبت قبلی قطع شد، در حال شنیدن دستور جدید"
+              : "برای شروع دوباره بگویید «هی مانا»",
+        });
+      } catch (err) {
+        setPayload({
+          state: "error",
+          title: "خطا در توقف عملیات",
+          body: String(err),
+        });
+      } finally {
+        setInterruptBusy(false);
+      }
+    },
+    [flashInterruptBadge, interruptBusy],
+  );
 
   useEffect(() => {
     document.body.classList.add("overlay-mode");
     return () => {
       document.body.classList.remove("overlay-mode");
+      if (badgeTimerRef.current !== null) {
+        window.clearTimeout(badgeTimerRef.current);
+      }
     };
   }, []);
 
@@ -72,10 +165,59 @@ export function Overlay() {
       });
     }).then((fn) => cleanups.push(fn));
 
+    void safeListen<InterruptEventPayload>("interrupt", (evt) => {
+      setConfirmBusy(false);
+      const reason = evt.reason ?? "user_cancel";
+      flashInterruptBadge(reason, evt.message_fa);
+      if (evt.overlay_state) {
+        setPayload((prev) => ({
+          ...prev,
+          state: evt.overlay_state as OverlayState,
+          title: STATE_LABELS[evt.overlay_state as OverlayState],
+          body: evt.message_fa ?? prev.body,
+        }));
+      }
+    }).then((fn) => cleanups.push(fn));
+
+    void safeListen<Partial<InterruptEventPayload>>("barge-in", (evt) => {
+      setConfirmBusy(false);
+      flashInterruptBadge("barge_in", evt?.message_fa);
+      setPayload({
+        state: "listening",
+        title: STATE_LABELS.listening,
+        body: evt?.message_fa || "صحبت شما شناسایی شد — گوش می‌دهم…",
+      });
+    }).then((fn) => cleanups.push(fn));
+
+    void safeListen<Partial<InterruptEventPayload>>("kill-switch", (evt) => {
+      setConfirmBusy(false);
+      flashInterruptBadge(evt?.reason ?? "kill_switch", evt?.message_fa);
+      setPayload({
+        state: "idle",
+        title: "توقف اضطراری انجام شد",
+        body: evt?.message_fa || "تمام فعالیت‌ها متوقف شدند.",
+      });
+    }).then((fn) => cleanups.push(fn));
+
     return () => {
       cleanups.forEach((fn) => fn());
     };
-  }, []);
+  }, [flashInterruptBadge]);
+
+  useEffect(() => {
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key !== "Escape") return;
+      const now = Date.now();
+      if (now - lastEscTimeRef.current <= DOUBLE_ESC_WINDOW_MS) {
+        lastEscTimeRef.current = 0;
+        void handleInterrupt("esc_double_tap");
+      } else {
+        lastEscTimeRef.current = now;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleInterrupt]);
 
   async function handleConfirm(approved: boolean) {
     if (confirmBusy) return;
@@ -124,9 +266,23 @@ export function Overlay() {
     });
   }
 
+  const canCancel = ACTIVE_CANCELABLE_STATES.has(payload.state);
+
   return (
     <div className="overlay-root" dir="rtl">
-      <div className={`overlay-pill overlay-pill--${payload.state}`}>
+      {interruptBadge && (
+        <div
+          className={`overlay-interrupt-badge overlay-interrupt-badge--${interruptBadge.tone}`}
+          role="status"
+        >
+          <span className="overlay-interrupt-badge__dot" aria-hidden="true" />
+          <span>{interruptBadge.label}</span>
+        </div>
+      )}
+
+      <div
+        className={`overlay-pill overlay-pill--${payload.state} ${interruptBadge ? "overlay-pill--interrupted" : ""}`}
+      >
         <Orb state={payload.state} size={52} />
 
         <div className="overlay-content">
@@ -157,6 +313,18 @@ export function Overlay() {
             </div>
           )}
         </div>
+
+        {canCancel && (
+          <button
+            type="button"
+            className="overlay-interrupt-btn"
+            disabled={interruptBusy}
+            title="توقف فوری (دوبار Esc)"
+            onClick={() => void handleInterrupt("user_cancel")}
+          >
+            توقف (Esc×2)
+          </button>
+        )}
       </div>
 
       {preview && (
@@ -170,6 +338,18 @@ export function Overlay() {
               {st}
             </button>
           ))}
+          <button
+            className="chip"
+            onClick={() => flashInterruptBadge("barge_in")}
+          >
+            test barge-in
+          </button>
+          <button
+            className="chip"
+            onClick={() => flashInterruptBadge("kill_switch")}
+          >
+            test kill
+          </button>
         </div>
       )}
     </div>

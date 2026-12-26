@@ -1,11 +1,15 @@
 use crate::dispatcher::dispatch_tool;
 use crate::settings::AppSettings;
+use mana_audio::{AssistantActivity, PipelineEvent};
 use mana_platform::SystemBackend;
 use mana_protocol::{
     decode_line, encode_line, error_codes, methods, ConfirmResponseParams, HardwareInfo,
-    HealthParams, HealthResult, JsonRpcError, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse,
-    OverlayStateParams, ProviderInfo, RpcMessage, ShutdownParams, SpeakParams, ToolCallParams,
-    TranscriptParams, UtteranceAudioParams, UtteranceAudioResult, WakeDetectedParams,
+    HealthParams, HealthResult, InterruptParams, InterruptReason, InterruptResult, JsonRpcError,
+    JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, ListMcpToolsParams, ListMcpToolsResult,
+    McpStatusParams, McpStatusResult, OverlayState, OverlayStateParams, ProviderInfo, RpcMessage,
+    ShutdownParams, SpeakParams, ToolCallParams, TranscriptParams, UtteranceAudioParams,
+    UtteranceAudioResult, VisualAnnotationKind, VisualAnnotationOp, VisualAnnotationParams,
+    WakeDetectedParams,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -21,6 +25,114 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex};
 
 const MAX_AUTO_RESTARTS: u32 = 5;
+const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub const VISUAL_GUIDE_WINDOW: &str = "visual-guide";
+pub const EVENT_VISUAL_ANNOTATION: &str = "visual-annotation";
+pub const EVENT_INTERRUPT: &str = "interrupt";
+pub const EVENT_BARGE_IN: &str = "barge-in";
+pub const EVENT_KILL_SWITCH: &str = "kill-switch";
+
+/// Event payload emitted to frontend windows when barge-in or kill switch fires.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterruptEventPayload {
+    pub reason: InterruptReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_fa: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_state: Option<OverlayState>,
+    pub cleared_annotations: bool,
+}
+
+/// Optional sink forwarding [`AssistantActivity`] transitions into a live
+/// `mana_audio::AudioPipeline` handle.
+pub trait ActivitySink: Send + Sync {
+    fn set_activity(&self, activity: AssistantActivity);
+}
+
+/// Maps a sidecar [`OverlayState`] into `mana-audio`'s [`AssistantActivity`].
+pub fn overlay_state_to_activity(state: OverlayState) -> AssistantActivity {
+    match state {
+        OverlayState::Speaking => AssistantActivity::Speaking,
+        OverlayState::Listening => AssistantActivity::Listening,
+        OverlayState::Thinking | OverlayState::Confirm => AssistantActivity::Acting,
+        OverlayState::Idle | OverlayState::Error => AssistantActivity::Idle,
+    }
+}
+
+/// Target overlay state for each [`InterruptReason`].
+pub fn default_overlay_state_for_interrupt(reason: InterruptReason) -> OverlayState {
+    match reason {
+        InterruptReason::BargeIn => OverlayState::Listening,
+        InterruptReason::KillSwitch
+        | InterruptReason::UserCancel
+        | InterruptReason::EscDoubleTap => OverlayState::Idle,
+    }
+}
+
+/// Human-readable Persian status message for an interrupt reason.
+pub fn interrupt_message_fa(reason: InterruptReason) -> &'static str {
+    match reason {
+        InterruptReason::BargeIn => "در حال گوش دادن به شما…",
+        InterruptReason::EscDoubleTap => "توقف فوری فعال شد (Esc×2).",
+        InterruptReason::KillSwitch => "توقف فوری فعال شد.",
+        InterruptReason::UserCancel => "عملیات متوقف شد.",
+    }
+}
+
+/// Tracks active visual annotations so cursor click-through state stays accurate
+/// across `show`, `append`, partial `clear`, and full `clear` operations.
+#[derive(Debug, Default)]
+pub struct VisualAnnotationTracker {
+    active: HashMap<String, VisualAnnotationKind>,
+}
+
+impl VisualAnnotationTracker {
+    pub fn apply(&mut self, params: &VisualAnnotationParams) {
+        match params.op {
+            VisualAnnotationOp::Show => {
+                self.active.clear();
+                for item in &params.annotations {
+                    self.active.insert(item.id.clone(), item.kind);
+                }
+            }
+            VisualAnnotationOp::Append => {
+                for item in &params.annotations {
+                    self.active.insert(item.id.clone(), item.kind);
+                }
+            }
+            VisualAnnotationOp::Clear => {
+                if let Some(ids) = params.clear_ids.as_ref().filter(|ids| !ids.is_empty()) {
+                    for id in ids {
+                        self.active.remove(id);
+                    }
+                } else {
+                    self.active.clear();
+                }
+            }
+        }
+    }
+
+    pub fn clear_all(&mut self) {
+        self.active.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.active.is_empty()
+    }
+
+    pub fn has_interactive(&self) -> bool {
+        self.active
+            .values()
+            .any(|kind| matches!(kind, VisualAnnotationKind::DryRunClick))
+    }
+
+    /// Returns `true` when the transparent overlay should pass mouse clicks
+    /// through to underlying windows (no `dry_run_click` approval card active).
+    pub fn should_ignore_cursor_events(&self) -> bool {
+        !self.has_interactive()
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SidecarHealth {
@@ -112,6 +224,9 @@ pub struct SidecarSupervisor {
     inner: Arc<Mutex<SidecarInner>>,
     next_id: Arc<AtomicU64>,
     supervising: Arc<AtomicBool>,
+    annotations: Arc<std::sync::Mutex<VisualAnnotationTracker>>,
+    activity: Arc<std::sync::Mutex<AssistantActivity>>,
+    activity_sink: Arc<std::sync::Mutex<Option<Arc<dyn ActivitySink>>>>,
 }
 
 impl SidecarSupervisor {
@@ -129,6 +244,49 @@ impl SidecarSupervisor {
             })),
             next_id: Arc::new(AtomicU64::new(1)),
             supervising: Arc::new(AtomicBool::new(false)),
+            annotations: Arc::new(std::sync::Mutex::new(VisualAnnotationTracker::default())),
+            activity: Arc::new(std::sync::Mutex::new(AssistantActivity::Idle)),
+            activity_sink: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    pub fn set_activity_sink(&self, sink: Arc<dyn ActivitySink>) {
+        if let Ok(mut slot) = self.activity_sink.lock() {
+            *slot = Some(sink);
+        }
+    }
+
+    pub fn assistant_activity(&self) -> AssistantActivity {
+        self.activity
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(AssistantActivity::Idle)
+    }
+
+    fn set_assistant_activity(&self, next: AssistantActivity) {
+        if let Ok(mut guard) = self.activity.lock() {
+            *guard = next;
+        }
+        let sink = self.activity_sink.lock().ok().and_then(|g| g.clone());
+        if let Some(sink) = sink {
+            sink.set_activity(next);
+        }
+    }
+
+    /// Forwards [`PipelineEvent::BargeInDetected`] into an immediate interrupt.
+    pub fn handle_pipeline_event(&self, event: PipelineEvent) {
+        if let PipelineEvent::BargeInDetected {
+            peak_rms,
+            speech_frames,
+        } = event
+        {
+            tracing::info!(
+                "barge-in detected (peak_rms={peak_rms:.3}, speech_frames={speech_frames})"
+            );
+            let sup = self.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = sup.send_interrupt(InterruptReason::BargeIn).await;
+            });
         }
     }
 
@@ -392,8 +550,33 @@ impl SidecarSupervisor {
         match notif.method.as_str() {
             methods::OVERLAY_STATE => {
                 if let Ok(params) = notif.parse_params::<OverlayStateParams>() {
+                    self.set_assistant_activity(overlay_state_to_activity(params.state));
                     let _ = self.app.emit("overlay-state", &params);
                     self.sync_overlay_visibility(&params);
+                }
+            }
+            methods::VISUAL_ANNOTATION => {
+                match notif.parse_params::<VisualAnnotationParams>() {
+                    Ok(params) => {
+                        let (is_empty, ignore_cursor) = match self.annotations.lock() {
+                            Ok(mut tracker) => {
+                                tracker.apply(&params);
+                                (tracker.is_empty(), tracker.should_ignore_cursor_events())
+                            }
+                            Err(_) => (
+                                matches!(params.op, VisualAnnotationOp::Clear),
+                                !params
+                                    .annotations
+                                    .iter()
+                                    .any(|a| matches!(a.kind, VisualAnnotationKind::DryRunClick)),
+                            ),
+                        };
+                        self.sync_visual_guide_window(is_empty, ignore_cursor);
+                        let _ = self.app.emit(EVENT_VISUAL_ANNOTATION, &params);
+                    }
+                    Err(err) => {
+                        tracing::warn!("invalid visual_annotation notification: {err}");
+                    }
                 }
             }
             methods::TRANSCRIPT => {
@@ -474,11 +657,44 @@ impl SidecarSupervisor {
         let Some(win) = self.app.get_webview_window("overlay") else {
             return;
         };
-        if matches!(params.state, mana_protocol::OverlayState::Idle) {
+        if matches!(params.state, OverlayState::Idle) {
             let _ = win.hide();
         } else {
             let _ = win.show();
         }
+    }
+
+    fn sync_visual_guide_window(&self, is_empty: bool, ignore_cursor_events: bool) {
+        let Some(win) = self.app.get_webview_window(VISUAL_GUIDE_WINDOW) else {
+            return;
+        };
+        if is_empty {
+            let _ = win.set_ignore_cursor_events(true);
+            let _ = win.hide();
+            return;
+        }
+        if let Ok(Some(monitor)) = win.primary_monitor() {
+            let _ = win.set_position(*monitor.position());
+            let _ = win.set_size(*monitor.size());
+        }
+        let _ = win.set_ignore_cursor_events(ignore_cursor_events);
+        let _ = win.show();
+    }
+
+    /// Clears all active visual guide annotations and restores click-through hidden state.
+    pub fn clear_visual_annotations(&self) {
+        if let Ok(mut tracker) = self.annotations.lock() {
+            tracker.clear_all();
+        }
+        self.sync_visual_guide_window(true, true);
+        let clear = VisualAnnotationParams {
+            op: VisualAnnotationOp::Clear,
+            annotations: Vec::new(),
+            clear_ids: None,
+            screen_width: None,
+            screen_height: None,
+        };
+        let _ = self.app.emit(EVENT_VISUAL_ANNOTATION, &clear);
     }
 
     async fn write_message<T: Serialize>(&self, message: &T) -> Result<(), String> {
@@ -504,6 +720,16 @@ impl SidecarSupervisor {
         method: &str,
         params: &P,
     ) -> Result<R, String> {
+        self.send_request_with_timeout(method, params, Duration::from_secs(30))
+            .await
+    }
+
+    pub async fn send_request_with_timeout<P: Serialize, R: for<'de> Deserialize<'de>>(
+        &self,
+        method: &str,
+        params: &P,
+        timeout: Duration,
+    ) -> Result<R, String> {
         let id = self.alloc_id("req");
         let req = JsonRpcRequest::typed(id.as_str(), method, params).map_err(|e| e.to_string())?;
         let (tx, rx) = oneshot::channel();
@@ -514,7 +740,7 @@ impl SidecarSupervisor {
             return Err(err);
         }
 
-        let resp = tokio::time::timeout(Duration::from_secs(30), rx)
+        let resp = tokio::time::timeout(timeout, rx)
             .await
             .map_err(|_| {
                 let sup = self.clone();
@@ -590,6 +816,88 @@ impl SidecarSupervisor {
         self.send_notification(methods::WAKE_DETECTED, &params).await
     }
 
+    /// Triggers an immediate interrupt locally (clearing visual-guide overlay,
+    /// updating assistant activity, emitting UI events) and sends `interrupt`
+    /// to the Python sidecar.
+    pub async fn send_interrupt(&self, reason: InterruptReason) -> InterruptResult {
+        let next_state = default_overlay_state_for_interrupt(reason);
+        let message_fa = interrupt_message_fa(reason).to_string();
+
+        // Immediate local preemption before awaiting sidecar round-trip.
+        self.clear_visual_annotations();
+        self.set_assistant_activity(overlay_state_to_activity(next_state));
+
+        let event_payload = InterruptEventPayload {
+            reason,
+            message_fa: Some(message_fa.clone()),
+            overlay_state: Some(next_state),
+            cleared_annotations: true,
+        };
+        let _ = self.app.emit(EVENT_INTERRUPT, &event_payload);
+        match reason {
+            InterruptReason::BargeIn => {
+                let _ = self.app.emit(EVENT_BARGE_IN, &event_payload);
+            }
+            InterruptReason::KillSwitch | InterruptReason::EscDoubleTap => {
+                let _ = self.app.emit(EVENT_KILL_SWITCH, &event_payload);
+            }
+            InterruptReason::UserCancel => {}
+        }
+
+        let overlay_params = OverlayStateParams {
+            state: next_state,
+            title: message_fa,
+            body: String::new(),
+            auto_hide_ms: None,
+        };
+        let _ = self.app.emit("overlay-state", &overlay_params);
+        self.sync_overlay_visibility(&overlay_params);
+
+        let params = InterruptParams {
+            reason,
+            cancel_tts: true,
+            cancel_actions: true,
+            clear_annotations: true,
+            next_overlay_state: Some(next_state),
+        };
+
+        match self
+            .send_request_with_timeout::<_, InterruptResult>(
+                methods::INTERRUPT,
+                &params,
+                INTERRUPT_TIMEOUT,
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                tracing::warn!("interrupt request fallback ({err}); sending notification");
+                let _ = self.send_notification(methods::INTERRUPT, &params).await;
+                InterruptResult {
+                    interrupted: true,
+                    reason,
+                    cancelled_utterances: 0,
+                    cancelled_actions: 0,
+                    cleared_annotations: true,
+                    overlay_state: next_state,
+                }
+            }
+        }
+    }
+
+    pub async fn get_mcp_status(&self) -> Result<McpStatusResult, String> {
+        self.send_request(methods::MCP_STATUS, &McpStatusParams {})
+            .await
+    }
+
+    pub async fn list_mcp_tools(
+        &self,
+        server_id: Option<String>,
+    ) -> Result<ListMcpToolsResult, String> {
+        self.send_request(methods::LIST_MCP_TOOLS, &ListMcpToolsParams { server_id })
+            .await
+    }
+
     pub async fn restart(&self, settings: AppSettings) -> Result<(), String> {
         self.shutdown().await;
         {
@@ -626,5 +934,149 @@ impl SidecarSupervisor {
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
             let _ = child.kill().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mana_audio::KillSwitchDetector;
+    use mana_protocol::VisualAnnotationItem;
+
+    fn item(id: &str, kind: VisualAnnotationKind) -> VisualAnnotationItem {
+        VisualAnnotationItem {
+            id: id.to_string(),
+            kind,
+            x: 100.0,
+            y: 200.0,
+            width: Some(80.0),
+            height: Some(32.0),
+            screen_width: 1920,
+            screen_height: 1080,
+            normalized: false,
+            label: Some("دکمه".to_string()),
+            color: None,
+            duration_ms: None,
+            request_id: if matches!(kind, VisualAnnotationKind::DryRunClick) {
+                Some("cfm-dry-1".to_string())
+            } else {
+                None
+            },
+            action_summary: None,
+            risk_level: None,
+        }
+    }
+
+    #[test]
+    fn annotation_tracker_toggles_click_through_accurately() {
+        let mut tracker = VisualAnnotationTracker::default();
+        assert!(tracker.is_empty());
+        assert!(tracker.should_ignore_cursor_events());
+
+        // Passive guide stays click-through.
+        tracker.apply(&VisualAnnotationParams {
+            op: VisualAnnotationOp::Show,
+            annotations: vec![
+                item("box-1", VisualAnnotationKind::Box),
+                item("lbl-1", VisualAnnotationKind::Label),
+            ],
+            clear_ids: None,
+            screen_width: Some(1920),
+            screen_height: Some(1080),
+        });
+        assert!(!tracker.is_empty());
+        assert!(tracker.should_ignore_cursor_events());
+
+        // Appending dry_run_click makes overlay interactive.
+        tracker.apply(&VisualAnnotationParams {
+            op: VisualAnnotationOp::Append,
+            annotations: vec![item("dry-1", VisualAnnotationKind::DryRunClick)],
+            clear_ids: None,
+            screen_width: Some(1920),
+            screen_height: Some(1080),
+        });
+        assert!(tracker.has_interactive());
+        assert!(!tracker.should_ignore_cursor_events());
+
+        // Partial clear removing only dry_run_click restores click-through while staying visible.
+        tracker.apply(&VisualAnnotationParams {
+            op: VisualAnnotationOp::Clear,
+            annotations: Vec::new(),
+            clear_ids: Some(vec!["dry-1".to_string()]),
+            screen_width: None,
+            screen_height: None,
+        });
+        assert!(!tracker.is_empty());
+        assert!(tracker.should_ignore_cursor_events());
+
+        // Full clear empties tracker.
+        tracker.apply(&VisualAnnotationParams {
+            op: VisualAnnotationOp::Clear,
+            annotations: Vec::new(),
+            clear_ids: None,
+            screen_width: None,
+            screen_height: None,
+        });
+        assert!(tracker.is_empty());
+        assert!(tracker.should_ignore_cursor_events());
+    }
+
+    #[test]
+    fn overlay_activity_and_interrupt_mappings() {
+        assert_eq!(
+            overlay_state_to_activity(OverlayState::Speaking),
+            AssistantActivity::Speaking
+        );
+        assert_eq!(
+            overlay_state_to_activity(OverlayState::Thinking),
+            AssistantActivity::Acting
+        );
+        assert_eq!(
+            overlay_state_to_activity(OverlayState::Confirm),
+            AssistantActivity::Acting
+        );
+        assert_eq!(
+            overlay_state_to_activity(OverlayState::Listening),
+            AssistantActivity::Listening
+        );
+        assert_eq!(
+            overlay_state_to_activity(OverlayState::Idle),
+            AssistantActivity::Idle
+        );
+        assert_eq!(
+            overlay_state_to_activity(OverlayState::Error),
+            AssistantActivity::Idle
+        );
+
+        assert_eq!(
+            default_overlay_state_for_interrupt(InterruptReason::BargeIn),
+            OverlayState::Listening
+        );
+        assert_eq!(
+            default_overlay_state_for_interrupt(InterruptReason::EscDoubleTap),
+            OverlayState::Idle
+        );
+        assert_eq!(
+            default_overlay_state_for_interrupt(InterruptReason::KillSwitch),
+            OverlayState::Idle
+        );
+        assert_eq!(
+            default_overlay_state_for_interrupt(InterruptReason::UserCancel),
+            OverlayState::Idle
+        );
+    }
+
+    #[test]
+    fn kill_switch_detector_integrates_with_default_settings() {
+        let cfg = AppSettings::default().kill_switch;
+        let mut detector = KillSwitchDetector::new(cfg);
+
+        assert!(!detector.record_key_at_ms("esc", 100));
+        assert!(detector.record_key_at_ms("Escape", 500));
+
+        // Expired window re-arms instead of triggering.
+        assert!(!detector.record_key_at_ms("Escape", 1_000));
+        assert!(!detector.record_key_at_ms("Escape", 2_000));
+        assert!(detector.record_key_at_ms("Esc", 2_800));
     }
 }

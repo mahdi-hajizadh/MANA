@@ -2,6 +2,7 @@
 
 from .base import (
     SynthResult,
+    TtsCancelledError,
     TtsProvider,
     cleanup_temp_file,
     normalize_for_speech,
@@ -18,6 +19,7 @@ __all__ = [
     "NullTtsProvider",
     "PiperTtsProvider",
     "SynthResult",
+    "TtsCancelledError",
     "TtsProvider",
     "cleanup_temp_file",
     "create_tts_provider",

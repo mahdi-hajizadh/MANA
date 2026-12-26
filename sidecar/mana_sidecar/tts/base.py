@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+
+
+class TtsCancelledError(Exception):
+    """Raised when TTS synthesis is cooperatively cancelled."""
 
 _EMOJI_RE = re.compile(
     "["
@@ -207,5 +212,14 @@ class TtsProvider(ABC):
         """Return True when the provider binary/library/model is ready."""
 
     @abstractmethod
-    def synthesize(self, text: str) -> SynthResult:
+    def synthesize(
+        self,
+        text: str,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> SynthResult:
         """Synthesize spoken Persian audio for text."""
+
+    def cancel(self) -> None:
+        """Best-effort abort hook for any in-flight synthesis subprocess/task."""
+        return None

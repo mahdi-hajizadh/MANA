@@ -1,13 +1,63 @@
-//! Pull-driven audio state machine: `Idle -> WaitingForWake -> RecordingUtterance`.
+//! Pull-driven audio state machine: `Idle -> WaitingForWake -> RecordingUtterance`,
+//! with optional VAD-based barge-in detection while Mana is speaking or acting.
 
 use crate::encoding::encode_pcm16_base64;
 use crate::error::AudioError;
 use crate::ring_buffer::PcmRingBuffer;
 use crate::source::AudioSource;
-use crate::vad::VadEngine;
+use crate::vad::{compute_rms, VadEngine};
 use crate::wake::{WakeDetection, WakeWordEngine};
 use crate::{FRAME_SAMPLES, SAMPLE_RATE};
 use serde::{Deserialize, Serialize};
+
+/// Host-reported assistant activity used to govern barge-in monitoring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AssistantActivity {
+    #[default]
+    Idle,
+    Listening,
+    Speaking,
+    Acting,
+}
+
+/// Configuration governing VAD-based barge-in detection during `Speaking` and `Acting` states.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BargeInConfig {
+    /// Whether barge-in detection is enabled while the assistant is speaking or acting.
+    pub enabled: bool,
+    /// Multiplier applied to the VAD's base RMS energy threshold to suppress speaker echo.
+    pub energy_multiplier: f32,
+    /// Fallback normalized RMS threshold used when [`VadEngine::energy_threshold`] returns `None`.
+    pub fallback_rms_threshold: f32,
+    /// Minimum VAD speech probability (`[0.0, 1.0]`) required for a frame to count toward barge-in.
+    pub min_speech_prob: f32,
+    /// Consecutive speech frames above the stricter threshold required to trigger barge-in.
+    pub min_speech_frames: usize,
+    /// Grace period (in milliseconds) after entering `Speaking` or `Acting` where barge-in is suppressed.
+    pub grace_ms: u64,
+    /// Cooldown period (in milliseconds) after a barge-in trigger where re-triggering is suppressed.
+    pub cooldown_ms: u64,
+    /// If `true`, emitting [`PipelineEvent::BargeInDetected`] immediately enters
+    /// [`PipelineState::RecordingUtterance`] with pre-roll preserved (including the interrupting
+    /// frames) so the host can capture the user's interrupting utterance cleanly.
+    pub auto_capture_utterance: bool,
+}
+
+impl Default for BargeInConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            energy_multiplier: 2.5,
+            fallback_rms_threshold: 0.05,
+            min_speech_prob: 0.5,
+            min_speech_frames: 3,
+            grace_ms: 320,
+            cooldown_ms: 1_000,
+            auto_capture_utterance: true,
+        }
+    }
+}
 
 /// Current lifecycle state of [`AudioPipeline`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +80,8 @@ pub struct PipelineConfig {
     pub silence_end_ms: u64,
     /// Hard maximum duration for a single captured utterance (including pre-roll).
     pub max_utterance_ms: u64,
+    /// Barge-in detection parameters active during [`AssistantActivity::Speaking`] and [`AssistantActivity::Acting`].
+    pub barge_in: BargeInConfig,
 }
 
 impl Default for PipelineConfig {
@@ -41,6 +93,7 @@ impl Default for PipelineConfig {
             start_timeout_ms: 4_000,
             silence_end_ms: 960,
             max_utterance_ms: 15_000,
+            barge_in: BargeInConfig::default(),
         }
     }
 }
@@ -62,6 +115,12 @@ impl PipelineConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PipelineEvent {
     WakeDetected(WakeDetection),
+    /// Emitted when sustained user speech exceeds the stricter barge-in threshold while Mana is
+    /// speaking or acting.
+    BargeInDetected {
+        peak_rms: f32,
+        speech_frames: usize,
+    },
     UtteranceCaptured {
         samples: Vec<i16>,
         pcm_base64: String,
@@ -73,13 +132,15 @@ pub enum PipelineEvent {
     EndOfStream,
 }
 
-/// State machine coordinating capture, ring-buffer pre-roll, wake word detection, and VAD utterance capture.
+/// State machine coordinating capture, ring-buffer pre-roll, wake word detection, VAD utterance
+/// capture, and barge-in interruption detection.
 pub struct AudioPipeline<S, V, W> {
     source: S,
     vad: V,
     wake: W,
     config: PipelineConfig,
     state: PipelineState,
+    assistant_activity: AssistantActivity,
     pre_roll: PcmRingBuffer,
     utterance_buf: Vec<i16>,
     speech_started: bool,
@@ -88,6 +149,12 @@ pub struct AudioPipeline<S, V, W> {
     start_timeout_samples: usize,
     silence_end_samples: usize,
     max_utterance_samples: usize,
+    barge_in_grace_samples: usize,
+    barge_in_cooldown_samples: usize,
+    activity_elapsed_samples: usize,
+    barge_in_cooldown_remaining: usize,
+    barge_in_speech_frames: usize,
+    barge_in_peak_rms: f32,
 }
 
 impl<S, V, W> AudioPipeline<S, V, W>
@@ -102,6 +169,8 @@ where
         let start_timeout_samples = config.ms_to_samples(config.start_timeout_ms);
         let silence_end_samples = config.ms_to_samples(config.silence_end_ms);
         let max_utterance_samples = config.ms_to_samples(config.max_utterance_ms);
+        let barge_in_grace_samples = config.ms_to_samples(config.barge_in.grace_ms);
+        let barge_in_cooldown_samples = config.ms_to_samples(config.barge_in.cooldown_ms);
 
         Self {
             source,
@@ -109,6 +178,7 @@ where
             wake,
             config,
             state: PipelineState::Idle,
+            assistant_activity: AssistantActivity::Idle,
             pre_roll,
             utterance_buf: Vec::new(),
             speech_started: false,
@@ -117,6 +187,12 @@ where
             start_timeout_samples,
             silence_end_samples,
             max_utterance_samples,
+            barge_in_grace_samples,
+            barge_in_cooldown_samples,
+            activity_elapsed_samples: 0,
+            barge_in_cooldown_remaining: 0,
+            barge_in_speech_frames: 0,
+            barge_in_peak_rms: 0.0,
         }
     }
 
@@ -124,6 +200,7 @@ where
     pub fn start(&mut self) {
         if self.state == PipelineState::Idle {
             self.reset_utterance_state();
+            self.reset_barge_in_counters();
             self.state = PipelineState::WaitingForWake;
         }
     }
@@ -131,14 +208,66 @@ where
     /// Stops the pipeline, returning to `Idle` and clearing all buffers and engine state.
     pub fn stop(&mut self) {
         self.state = PipelineState::Idle;
+        self.assistant_activity = AssistantActivity::Idle;
         self.pre_roll.clear();
         self.reset_utterance_state();
+        self.reset_barge_in_counters();
+        self.activity_elapsed_samples = 0;
+        self.barge_in_cooldown_remaining = 0;
         self.vad.reset();
         self.wake.reset();
     }
 
+    /// Updates the host-reported assistant activity governing barge-in monitoring.
+    ///
+    /// Transitioning into `Speaking` or `Acting` from another activity resets the grace timer
+    /// and consecutive speech counter. Re-setting the same activity is a no-op so repeated calls
+    /// (e.g. per TTS chunk) do not extend the grace period indefinitely.
+    pub fn set_assistant_activity(&mut self, activity: AssistantActivity) {
+        if self.assistant_activity == activity {
+            return;
+        }
+        self.assistant_activity = activity;
+        self.reset_barge_in_counters();
+        if matches!(
+            activity,
+            AssistantActivity::Speaking | AssistantActivity::Acting
+        ) {
+            self.activity_elapsed_samples = 0;
+        }
+    }
+
+    /// Convenience helper for notifying the pipeline when TTS playback starts or stops.
+    ///
+    /// Passing `true` sets [`AssistantActivity::Speaking`]. Passing `false` returns to
+    /// [`AssistantActivity::Idle`] only if currently `Speaking` (preserving `Acting`/`Listening`).
+    pub fn set_assistant_speaking(&mut self, speaking: bool) {
+        if speaking {
+            self.set_assistant_activity(AssistantActivity::Speaking);
+        } else if self.assistant_activity == AssistantActivity::Speaking {
+            self.set_assistant_activity(AssistantActivity::Idle);
+        }
+    }
+
+    /// Current host-reported assistant activity.
+    pub fn assistant_activity(&self) -> AssistantActivity {
+        self.assistant_activity
+    }
+
+    /// Returns `true` when barge-in detection is actively monitoring incoming audio frames.
+    pub fn is_barge_in_monitoring(&self) -> bool {
+        self.config.barge_in.enabled
+            && self.state == PipelineState::WaitingForWake
+            && matches!(
+                self.assistant_activity,
+                AssistantActivity::Speaking | AssistantActivity::Acting
+            )
+    }
+
     /// Triggers manual utterance recording (push-to-talk) preserving the current pre-roll buffer.
     pub fn trigger_manual_listen(&mut self) {
+        self.assistant_activity = AssistantActivity::Listening;
+        self.reset_barge_in_counters();
         self.enter_recording_state();
     }
 
@@ -197,9 +326,13 @@ where
             return Ok(Some(self.handle_eof()));
         };
 
+        let in_cooldown = self.barge_in_cooldown_remaining > 0;
+        self.barge_in_cooldown_remaining =
+            self.barge_in_cooldown_remaining.saturating_sub(frame.len());
+
         match self.state {
             PipelineState::Idle => Ok(None),
-            PipelineState::WaitingForWake => self.process_waiting_frame(&frame),
+            PipelineState::WaitingForWake => self.process_waiting_frame(&frame, in_cooldown),
             PipelineState::RecordingUtterance => Ok(self.process_recording_frame(&frame)),
         }
     }
@@ -216,8 +349,17 @@ where
         }
     }
 
-    fn process_waiting_frame(&mut self, frame: &[i16]) -> Result<Option<PipelineEvent>, AudioError> {
+    fn process_waiting_frame(
+        &mut self,
+        frame: &[i16],
+        in_cooldown: bool,
+    ) -> Result<Option<PipelineEvent>, AudioError> {
         self.pre_roll.push_slice(frame);
+
+        if self.is_barge_in_monitoring() {
+            return Ok(self.process_barge_in_frame(frame, in_cooldown));
+        }
+
         if let Some(detection) = self.wake.detect(frame)? {
             tracing::debug!(
                 wake_word = %detection.wake_word,
@@ -225,10 +367,77 @@ where
                 pre_roll_samples = self.pre_roll.len(),
                 "wake word detected"
             );
+            self.assistant_activity = AssistantActivity::Listening;
+            self.activity_elapsed_samples = 0;
             self.enter_recording_state();
             return Ok(Some(PipelineEvent::WakeDetected(detection)));
         }
         Ok(None)
+    }
+
+    fn process_barge_in_frame(
+        &mut self,
+        frame: &[i16],
+        in_cooldown: bool,
+    ) -> Option<PipelineEvent> {
+        let in_grace = self.activity_elapsed_samples < self.barge_in_grace_samples;
+        self.activity_elapsed_samples = self.activity_elapsed_samples.saturating_add(frame.len());
+
+        if in_grace || in_cooldown || frame.is_empty() {
+            self.reset_barge_in_counters();
+            return None;
+        }
+
+        let rms = compute_rms(frame);
+        let base_threshold = self
+            .vad
+            .energy_threshold()
+            .unwrap_or(self.config.barge_in.fallback_rms_threshold);
+        let barge_in_threshold = base_threshold * self.config.barge_in.energy_multiplier.max(1.0);
+        let prob = self.vad.speech_probability(frame);
+
+        let is_barge_in_speech =
+            rms >= barge_in_threshold && prob >= self.config.barge_in.min_speech_prob;
+
+        if is_barge_in_speech {
+            self.barge_in_speech_frames = self.barge_in_speech_frames.saturating_add(1);
+            self.barge_in_peak_rms = self.barge_in_peak_rms.max(rms);
+
+            let needed = self.config.barge_in.min_speech_frames.max(1);
+            if self.barge_in_speech_frames >= needed {
+                let peak_rms = self.barge_in_peak_rms;
+                let speech_frames = self.barge_in_speech_frames;
+                self.reset_barge_in_counters();
+                self.barge_in_cooldown_remaining = self.barge_in_cooldown_samples;
+
+                tracing::debug!(
+                    peak_rms,
+                    speech_frames,
+                    activity = ?self.assistant_activity,
+                    "barge-in detected"
+                );
+
+                if self.config.barge_in.auto_capture_utterance {
+                    self.assistant_activity = AssistantActivity::Listening;
+                    self.activity_elapsed_samples = 0;
+                    self.enter_recording_state();
+                    // The interrupting speech is already at the tail of the drained pre-roll.
+                    self.speech_started = true;
+                } else {
+                    self.assistant_activity = AssistantActivity::Idle;
+                    self.activity_elapsed_samples = 0;
+                }
+
+                return Some(PipelineEvent::BargeInDetected {
+                    peak_rms,
+                    speech_frames,
+                });
+            }
+        } else {
+            self.reset_barge_in_counters();
+        }
+
+        None
     }
 
     fn process_recording_frame(&mut self, frame: &[i16]) -> Option<PipelineEvent> {
@@ -311,9 +520,18 @@ where
 
     fn return_to_waiting(&mut self) {
         self.reset_utterance_state();
+        self.reset_barge_in_counters();
+        if self.assistant_activity == AssistantActivity::Listening {
+            self.assistant_activity = AssistantActivity::Idle;
+        }
         self.vad.reset();
         self.wake.reset();
         self.state = PipelineState::WaitingForWake;
+    }
+
+    fn reset_barge_in_counters(&mut self) {
+        self.barge_in_speech_frames = 0;
+        self.barge_in_peak_rms = 0.0;
     }
 
     fn reset_utterance_state(&mut self) {

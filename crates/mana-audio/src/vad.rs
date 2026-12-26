@@ -10,6 +10,12 @@ pub trait VadEngine: Send {
 
     /// Resets internal adaptive state and hysteresis counters.
     fn reset(&mut self);
+
+    /// Returns the active normalized RMS energy threshold (`[0.0, 1.0]`) used for speech
+    /// detection, if the detector is energy-based.
+    fn energy_threshold(&self) -> Option<f32> {
+        None
+    }
 }
 
 /// Configuration parameters for [`EnergyVad`].
@@ -180,6 +186,14 @@ impl VadEngine for EnergyVad {
         self.in_speech = false;
         self.onset_count = 0;
         self.hangover_remaining = 0;
+    }
+
+    fn energy_threshold(&self) -> Option<f32> {
+        Some(
+            self.config
+                .energy_threshold
+                .max(self.noise_floor * self.config.noise_multiplier),
+        )
     }
 }
 

@@ -281,3 +281,428 @@ def test_e2e_stdio_full_conversation_and_confirmation() -> None:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=2)
+
+
+def _spawn_mock_sidecar() -> tuple[subprocess.Popen[str], _LineReader]:
+    env = os.environ.copy()
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{SIDECAR_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(SIDECAR_DIR)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "mana_sidecar", "--mock"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+    assert proc.stdout is not None
+    return proc, _LineReader(proc.stdout)
+
+
+def test_e2e_stdio_v1_1_dry_run_interrupt_vision_and_mcp(tmp_path: Path) -> None:
+    # Minimal real stdio MCP server script for end-to-end config_update + mcp_status + list_mcp_tools
+    mcp_script = tmp_path / "mini_mcp.py"
+    mcp_script.write_text(
+        """
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        resp = {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "mini", "version": "1.0"},
+            },
+        }
+    elif method == "tools/list":
+        resp = {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "tools": [
+                    {
+                        "name": "list_items",
+                        "description": "List demo items",
+                        "inputSchema": {"type": "object", "properties": {}},
+                        "annotations": {"readOnlyHint": True},
+                    }
+                ]
+            },
+        }
+    elif method == "tools/call":
+        resp = {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {"content": [{"type": "text", "text": "ok"}]},
+        }
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\\n")
+    sys.stdout.flush()
+""",
+        encoding="utf-8",
+    )
+
+    proc, reader = _spawn_mock_sidecar()
+    try:
+        # 1. config_update with vision (openai_compatible alias) and mcp_servers
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "cfg1",
+                "method": "config_update",
+                "params": {
+                    "language": "fa",
+                    "stt_model": "small",
+                    "stt_device": "cpu",
+                    "tts_provider": "null",
+                    "llm_provider": "mock",
+                    "llm_model": "qwen3:8b",
+                    "chat_model": "partai/dorna-llama3:8b-instruct-q4_0",
+                    "llm_base_url": "http://127.0.0.1:11434",
+                    "wake_word": "hey_mana",
+                    "vision": {
+                        "enabled": True,
+                        "provider": "openai_compatible",
+                        "base_url": "http://127.0.0.1:1234/v1",
+                        "model": "qwen2.5vl",
+                        "api_key": None,
+                        "timeout_s": 15.0,
+                        "max_image_width": 1280,
+                        "dry_run_gui_actions": True,
+                        "ocr_fallback": True,
+                    },
+                    "mcp_servers": [
+                        {
+                            "id": "mini",
+                            "name": "Mini MCP",
+                            "transport": "stdio",
+                            "command": sys.executable,
+                            "args": [str(mcp_script)],
+                            "enabled": True,
+                            "require_confirmation": True,
+                            "trusted_tools": ["list_items"],
+                            "timeout_s": 10.0,
+                        }
+                    ],
+                },
+            },
+        )
+        cfg_resp, _ = _recv_until(reader, proc, lambda m: m.get("id") == "cfg1")
+        assert cfg_resp["result"]["applied"] is True
+
+        # 2. mcp_status returns exact McpServerStatus shape with transport field
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "ms1",
+                "method": "mcp_status",
+                "params": {},
+            },
+        )
+        ms_resp, _ = _recv_until(reader, proc, lambda m: m.get("id") == "ms1")
+        servers = ms_resp["result"]["servers"]
+        assert len(servers) == 1
+        assert servers[0]["id"] == "mini"
+        assert servers[0]["transport"] == "stdio"
+        assert servers[0]["enabled"] is True
+
+        # 3. list_mcp_tools returns valid ListMcpToolsResult
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "mt1",
+                "method": "list_mcp_tools",
+                "params": {"server_id": "mini"},
+            },
+        )
+        mt_resp, _ = _recv_until(reader, proc, lambda m: m.get("id") == "mt1")
+        assert mt_resp["result"]["tools"] == []
+
+        # 4. Dry-run GUI click flow via deterministic UI tree match (zero VLM calls)
+        def _answer_screen_tools(utt_id: str, text: str) -> tuple[dict, list[dict]]:
+            _send(
+                proc,
+                {
+                    "jsonrpc": "2.0",
+                    "protocol_version": "1.0",
+                    "id": utt_id,
+                    "method": "utterance_audio",
+                    "params": {
+                        "utterance_id": utt_id,
+                        "sample_rate": 16000,
+                        "channels": 1,
+                        "format": "pcm_s16le",
+                        "audio_base64": "",
+                        "text_override": text,
+                    },
+                },
+            )
+            all_seen: list[dict] = []
+            while True:
+                msg = _recv(reader, proc)
+                all_seen.append(msg)
+                if msg.get("method") == "tool_call":
+                    tname = msg["params"]["tool"]
+                    if tname == "inspect_ui_tree":
+                        _send(
+                            proc,
+                            {
+                                "jsonrpc": "2.0",
+                                "protocol_version": "1.0",
+                                "id": msg["id"],
+                                "result": {
+                                    "call_id": msg["params"]["call_id"],
+                                    "ok": True,
+                                    "message_fa": "ok",
+                                    "data": {
+                                        "screen_width": 1920,
+                                        "screen_height": 1080,
+                                        "elements": [
+                                            {
+                                                "name": "ارسال",
+                                                "role": "button",
+                                                "bounds": {"x": 600, "y": 400, "width": 120, "height": 44},
+                                            }
+                                        ],
+                                    },
+                                    "error_code": None,
+                                },
+                            },
+                        )
+                    elif tname == "capture_screen":
+                        _send(
+                            proc,
+                            {
+                                "jsonrpc": "2.0",
+                                "protocol_version": "1.0",
+                                "id": msg["id"],
+                                "result": {
+                                    "call_id": msg["params"]["call_id"],
+                                    "ok": False,
+                                    "message_fa": "skip",
+                                    "data": None,
+                                    "error_code": -32003,
+                                },
+                            },
+                        )
+                elif msg.get("id") == utt_id:
+                    return msg, all_seen
+
+        u_dry, seen_dry = _answer_screen_tools("u-dry-1", "روی دکمه ارسال کلیک کن")
+        assert u_dry["result"]["intent"] == "confirm"
+        ann_msgs = [m for m in seen_dry if m.get("method") == "visual_annotation"]
+        cfm_msgs = [m for m in seen_dry if m.get("method") == "confirm_request"]
+        assert len(ann_msgs) == 1 and len(cfm_msgs) == 1
+        assert ann_msgs[0]["params"]["op"] == "show"
+        item = ann_msgs[0]["params"]["annotations"][0]
+        confirm_id = cfm_msgs[0]["params"]["confirm_id"]
+        assert item["kind"] == "dry_run_click"
+        assert item["request_id"] == confirm_id
+        assert item["risk_level"] == "high"
+        assert not any(
+            m.get("method") == "tool_call" and m["params"]["tool"] == "click_at"
+            for m in seen_dry
+        )
+
+        # Deny -> clears annotation and NEVER calls click_at
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "cr-no",
+                "method": "confirm_response",
+                "params": {"confirm_id": confirm_id, "approved": False},
+            },
+        )
+        cr_no_resp, seen_no = _recv_until(reader, proc, lambda m: m.get("id") == "cr-no")
+        assert cr_no_resp["result"]["intent"] == "confirm_no"
+        assert any(
+            m.get("method") == "visual_annotation" and m["params"]["op"] == "clear"
+            for m in seen_no
+        )
+        assert not any(m.get("method") == "tool_call" for m in seen_no)
+
+        # Re-request -> interrupt(esc_double_tap) cancels pending confirmation & clears annotations
+        _u_dry2, seen_dry2 = _answer_screen_tools("u-dry-2", "روی دکمه ارسال کلیک کن")
+        confirm_id_2 = [m for m in seen_dry2 if m.get("method") == "confirm_request"][0]["params"]["confirm_id"]
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "int-1",
+                "method": "interrupt",
+                "params": {
+                    "reason": "esc_double_tap",
+                    "cancel_tts": True,
+                    "cancel_actions": True,
+                    "clear_annotations": True,
+                },
+            },
+        )
+        int_resp, seen_int = _recv_until(reader, proc, lambda m: m.get("id") == "int-1")
+        assert int_resp["result"]["interrupted"] is True
+        assert int_resp["result"]["reason"] == "esc_double_tap"
+        assert int_resp["result"]["cleared_annotations"] is True
+        assert int_resp["result"]["overlay_state"] == "idle"
+        assert any(
+            m.get("method") == "visual_annotation" and m["params"]["op"] == "clear"
+            for m in seen_int
+        )
+
+        # Late approve for cancelled confirm_id_2 MUST NOT click!
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "cr-stale",
+                "method": "confirm_response",
+                "params": {"confirm_id": confirm_id_2, "approved": True},
+            },
+        )
+        _stale_resp, seen_stale = _recv_until(reader, proc, lambda m: m.get("id") == "cr-stale")
+        assert not any(m.get("method") == "tool_call" for m in seen_stale)
+
+        # Barge-in defaults next overlay_state to "listening"
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "int-2",
+                "method": "interrupt",
+                "params": {"reason": "barge_in"},
+            },
+        )
+        int2_resp, seen_int2 = _recv_until(reader, proc, lambda m: m.get("id") == "int-2")
+        assert int2_resp["result"]["overlay_state"] == "listening"
+        assert any(
+            m.get("method") == "overlay_state" and m["params"]["state"] == "listening"
+            for m in seen_int2
+        )
+
+        # Approve flow -> clears annotation and calls click_at(confirmed=True)
+        _u_dry3, seen_dry3 = _answer_screen_tools("u-dry-3", "روی دکمه ارسال کلیک کن")
+        confirm_id_3 = [m for m in seen_dry3 if m.get("method") == "confirm_request"][0]["params"]["confirm_id"]
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "cr-yes",
+                "method": "confirm_response",
+                "params": {"confirm_id": confirm_id_3, "approved": True},
+            },
+        )
+        click_req, seen_yes_pre = _recv_until(reader, proc, lambda m: m.get("method") == "tool_call")
+        assert any(
+            m.get("method") == "visual_annotation" and m["params"]["op"] == "clear"
+            for m in seen_yes_pre
+        )
+        assert click_req["params"]["tool"] == "click_at"
+        assert click_req["params"]["confirmed"] is True
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": click_req["id"],
+                "result": {
+                    "call_id": click_req["params"]["call_id"],
+                    "ok": True,
+                    "message_fa": "کلیک انجام شد.",
+                    "data": None,
+                    "error_code": None,
+                },
+            },
+        )
+        cr_yes_resp, _ = _recv_until(reader, proc, lambda m: m.get("id") == "cr-yes")
+        assert cr_yes_resp["result"]["intent"] == "confirm_yes"
+
+        # 6. Inline interrupt preempts an in-flight utterance blocked on tool_call!
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "u-inflight",
+                "method": "utterance_audio",
+                "params": {
+                    "utterance_id": "utt-inflight",
+                    "sample_rate": 16000,
+                    "channels": 1,
+                    "format": "pcm_s16le",
+                    "audio_base64": "",
+                    "text_override": "صدا رو بذار روی ۷۰",
+                },
+            },
+        )
+        _inflight_tc, _ = _recv_until(reader, proc, lambda m: m.get("method") == "tool_call")
+        # Deliberately DO NOT reply to tool_call — send interrupt inline!
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "int-live",
+                "method": "interrupt",
+                "params": {
+                    "reason": "barge_in",
+                    "cancel_tts": True,
+                    "cancel_actions": True,
+                    "clear_annotations": True,
+                },
+            },
+        )
+        live_int_resp, live_seen = _recv_until(reader, proc, lambda m: m.get("id") == "int-live")
+        assert live_int_resp["result"]["interrupted"] is True
+        assert live_int_resp["result"]["cancelled_utterances"] >= 1
+        assert live_int_resp["result"]["cancelled_actions"] >= 1
+        assert live_int_resp["result"]["overlay_state"] == "listening"
+        u_inflight_resp = next(
+            (m for m in live_seen if m.get("id") == "u-inflight"),
+            None,
+        )
+        if u_inflight_resp is None:
+            u_inflight_resp, _ = _recv_until(reader, proc, lambda m: m.get("id") == "u-inflight")
+        assert u_inflight_resp["result"]["intent"] == "cancelled"
+
+        # Clean shutdown
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "s-v11",
+                "method": "shutdown",
+                "params": {"timeout_ms": 3000},
+            },
+        )
+        shut_resp, _ = _recv_until(reader, proc, lambda m: m.get("id") == "s-v11")
+        assert shut_resp["result"]["bye"] is True
+        assert proc.wait(timeout=10) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=2)

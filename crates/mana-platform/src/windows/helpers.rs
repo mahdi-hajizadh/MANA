@@ -367,3 +367,52 @@ pub fn build_bmp_bytes(width: u32, height: u32, bgra_bottom_up: &[u8]) -> Result
     buf.extend_from_slice(bgra_bottom_up);
     Ok(buf)
 }
+
+/// Map a normalized key name to a Win32 Virtual-Key code (`VK_*`).
+///
+/// Kept free of `windows-rs` imports so this mapping is unit-testable on Linux.
+pub fn map_windows_vk(key: &str) -> Option<u16> {
+    let code = match key.trim().to_ascii_lowercase().as_str() {
+        "ctrl" | "control" | "lctrl" | "rctrl" => 0x11, // VK_CONTROL
+        "alt" | "lalt" | "ralt" | "menu" => 0x12,       // VK_MENU
+        "shift" | "lshift" | "rshift" => 0x10,          // VK_SHIFT
+        "super" | "win" | "lwin" | "meta" | "cmd" => 0x5B, // VK_LWIN
+        "enter" | "return" => 0x0D,                     // VK_RETURN
+        "escape" | "esc" => 0x1B,                       // VK_ESCAPE
+        "tab" => 0x09,                                  // VK_TAB
+        "space" | "spacebar" => 0x20,                   // VK_SPACE
+        "backspace" | "bs" => 0x08,                     // VK_BACK
+        "delete" | "del" => 0x2E,                       // VK_DELETE
+        "insert" => 0x2D,                               // VK_INSERT
+        "home" => 0x24,                                 // VK_HOME
+        "end" => 0x23,                                  // VK_END
+        "pageup" | "pgup" => 0x21,                      // VK_PRIOR
+        "pagedown" | "pgdn" => 0x22,                    // VK_NEXT
+        "left" => 0x25,                                 // VK_LEFT
+        "up" => 0x26,                                   // VK_UP
+        "right" => 0x27,                                // VK_RIGHT
+        "down" => 0x28,                                 // VK_DOWN
+        "f1" => 0x70,
+        "f2" => 0x71,
+        "f3" => 0x72,
+        "f4" => 0x73,
+        "f5" => 0x74,
+        "f6" => 0x75,
+        "f7" => 0x76,
+        "f8" => 0x77,
+        "f9" => 0x78,
+        "f10" => 0x79,
+        "f11" => 0x7A,
+        "f12" => 0x7B,
+        s if s.len() == 1 => {
+            let b = s.as_bytes()[0].to_ascii_uppercase();
+            if b.is_ascii_alphanumeric() {
+                u16::from(b)
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+    Some(code)
+}

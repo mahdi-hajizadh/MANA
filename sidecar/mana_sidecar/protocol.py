@@ -10,7 +10,7 @@ JSONRPC_VERSION = "2.0"
 PROTOCOL_VERSION = "1.0"
 SIDECAR_VERSION = "1.0.0"
 
-# Canonical IPC methods (13 core messages)
+# Canonical IPC methods (13 v1.0 core + 4 v1.1 extensions = 17 messages)
 METHOD_HEALTH = "health"
 METHOD_CONFIG_UPDATE = "config_update"
 METHOD_WAKE_DETECTED = "wake_detected"
@@ -24,6 +24,12 @@ METHOD_CONFIRM_RESPONSE = "confirm_response"
 METHOD_SPEAK = "speak"
 METHOD_CANCEL = "cancel"
 METHOD_SHUTDOWN = "shutdown"
+
+# v1.1 backward-compatible extensions
+METHOD_VISUAL_ANNOTATION = "visual_annotation"
+METHOD_INTERRUPT = "interrupt"
+METHOD_MCP_STATUS = "mcp_status"
+METHOD_LIST_MCP_TOOLS = "list_mcp_tools"
 
 ALL_METHODS: frozenset[str] = frozenset(
     {
@@ -40,6 +46,10 @@ ALL_METHODS: frozenset[str] = frozenset(
         METHOD_SPEAK,
         METHOD_CANCEL,
         METHOD_SHUTDOWN,
+        METHOD_VISUAL_ANNOTATION,
+        METHOD_INTERRUPT,
+        METHOD_MCP_STATUS,
+        METHOD_LIST_MCP_TOOLS,
     }
 )
 
@@ -102,8 +112,35 @@ STANDARD_TOOLS: frozenset[str] = frozenset(
         "open_url",
         "open_settings",
         "take_screenshot",
+        # v1.1 screen perception & GUI automation tools
+        "capture_screen",
+        "inspect_ui_tree",
+        "get_cursor_position",
+        "click_at",
+        "scroll_at",
+        "press_key_combo",
     }
 )
+
+GUI_TOOLS: frozenset[str] = frozenset(
+    {
+        "capture_screen",
+        "inspect_ui_tree",
+        "get_cursor_position",
+        "click_at",
+        "scroll_at",
+        "press_key_combo",
+    }
+)
+
+VISUAL_ANNOTATION_OPS: frozenset[str] = frozenset({"show", "append", "clear"})
+VISUAL_ANNOTATION_KINDS: frozenset[str] = frozenset(
+    {"box", "arrow", "label", "cursor_target", "dry_run_click"}
+)
+INTERRUPT_REASONS: frozenset[str] = frozenset(
+    {"barge_in", "kill_switch", "user_cancel", "esc_double_tap"}
+)
+MCP_TRANSPORTS: frozenset[str] = frozenset({"stdio", "http"})
 
 SENSITIVE_TOOLS: frozenset[str] = frozenset(
     {
@@ -186,6 +223,218 @@ class ConfirmPayload:
             "args": self.args,
             "summary_fa": self.summary_fa,
             "prompt_fa": self.prompt_fa,
+        }
+
+
+@dataclass
+class VisionConfigPayload:
+    """Mirror of Rust `mana_protocol::VisionConfig`."""
+
+    enabled: bool = True
+    provider: str = "ollama"
+    base_url: str = "http://127.0.0.1:11434"
+    model: str = "qwen2.5vl:7b"
+    api_key: str | None = None
+    timeout_s: float = 30.0
+    max_image_width: int = 1280
+    dry_run_gui_actions: bool = True
+    ocr_fallback: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "provider": self.provider,
+            "base_url": self.base_url,
+            "model": self.model,
+            "api_key": self.api_key,
+            "timeout_s": self.timeout_s,
+            "max_image_width": self.max_image_width,
+            "dry_run_gui_actions": self.dry_run_gui_actions,
+            "ocr_fallback": self.ocr_fallback,
+        }
+
+
+@dataclass
+class McpServerConfigPayload:
+    """Mirror of Rust `mana_protocol::McpServerConfig`."""
+
+    id: str
+    name: str
+    transport: str
+    command: str | None = None
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    url: str | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    enabled: bool = True
+    require_confirmation: bool = True
+    trusted_tools: list[str] = field(default_factory=list)
+    timeout_s: float = 20.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "transport": self.transport,
+            "command": self.command,
+            "args": list(self.args),
+            "env": dict(self.env),
+            "url": self.url,
+            "headers": dict(self.headers),
+            "enabled": self.enabled,
+            "require_confirmation": self.require_confirmation,
+            "trusted_tools": list(self.trusted_tools),
+            "timeout_s": self.timeout_s,
+        }
+
+
+@dataclass
+class VisualAnnotationItem:
+    """Mirror of Rust `mana_protocol::VisualAnnotationItem`."""
+
+    id: str
+    kind: str
+    x: float
+    y: float
+    width: float | None = None
+    height: float | None = None
+    screen_width: int = 0
+    screen_height: int = 0
+    normalized: bool = False
+    label: str | None = None
+    color: str | None = None
+    duration_ms: int | None = None
+    request_id: str | None = None
+    action_summary: str | None = None
+    risk_level: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "x": self.x,
+            "y": self.y,
+            "width": self.width,
+            "height": self.height,
+            "screen_width": self.screen_width,
+            "screen_height": self.screen_height,
+            "normalized": self.normalized,
+            "label": self.label,
+            "color": self.color,
+            "duration_ms": self.duration_ms,
+            "request_id": self.request_id,
+            "action_summary": self.action_summary,
+            "risk_level": self.risk_level,
+        }
+
+
+@dataclass
+class VisualAnnotationParams:
+    """Mirror of Rust `mana_protocol::VisualAnnotationParams`."""
+
+    op: str
+    annotations: list[VisualAnnotationItem] = field(default_factory=list)
+    clear_ids: list[str] | None = None
+    screen_width: int | None = None
+    screen_height: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "op": self.op,
+            "annotations": [item.to_dict() for item in self.annotations],
+            "clear_ids": self.clear_ids,
+            "screen_width": self.screen_width,
+            "screen_height": self.screen_height,
+        }
+
+
+@dataclass
+class InterruptParams:
+    """Mirror of Rust `mana_protocol::InterruptParams`."""
+
+    reason: str
+    cancel_tts: bool = True
+    cancel_actions: bool = True
+    clear_annotations: bool = True
+    next_overlay_state: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "reason": self.reason,
+            "cancel_tts": self.cancel_tts,
+            "cancel_actions": self.cancel_actions,
+            "clear_annotations": self.clear_annotations,
+            "next_overlay_state": self.next_overlay_state,
+        }
+
+
+@dataclass
+class InterruptResult:
+    """Mirror of Rust `mana_protocol::InterruptResult`."""
+
+    interrupted: bool
+    reason: str
+    cancelled_utterances: int = 0
+    cancelled_actions: int = 0
+    cleared_annotations: bool = False
+    overlay_state: str = "idle"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "interrupted": self.interrupted,
+            "reason": self.reason,
+            "cancelled_utterances": self.cancelled_utterances,
+            "cancelled_actions": self.cancelled_actions,
+            "cleared_annotations": self.cleared_annotations,
+            "overlay_state": self.overlay_state,
+        }
+
+
+@dataclass
+class McpServerStatus:
+    """Mirror of Rust `mana_protocol::McpServerStatus`."""
+
+    id: str
+    name: str
+    transport: str
+    enabled: bool
+    connected: bool
+    tool_count: int
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "transport": self.transport,
+            "enabled": self.enabled,
+            "connected": self.connected,
+            "tool_count": self.tool_count,
+            "error": self.error,
+        }
+
+
+@dataclass
+class McpToolDescriptor:
+    """Mirror of Rust `mana_protocol::McpToolDescriptor`."""
+
+    namespaced_name: str
+    server_id: str
+    name: str
+    description: str
+    requires_confirmation: bool
+    read_only_hint: bool | None = None
+    input_schema: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "namespaced_name": self.namespaced_name,
+            "server_id": self.server_id,
+            "name": self.name,
+            "description": self.description,
+            "requires_confirmation": self.requires_confirmation,
+            "read_only_hint": self.read_only_hint,
+            "input_schema": self.input_schema,
         }
 
 

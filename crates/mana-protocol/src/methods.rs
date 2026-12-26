@@ -1,4 +1,4 @@
-//! Canonical method names and safety-sensitive tool identifiers.
+//! Canonical method names, platform tool identifiers, and safety-sensitive tool guards.
 
 pub const HEALTH: &str = "health";
 pub const CONFIG_UPDATE: &str = "config_update";
@@ -14,7 +14,13 @@ pub const SPEAK: &str = "speak";
 pub const CANCEL: &str = "cancel";
 pub const SHUTDOWN: &str = "shutdown";
 
-/// All 13 canonical protocol method names.
+// v1.1 backward-compatible extensions
+pub const VISUAL_ANNOTATION: &str = "visual_annotation";
+pub const INTERRUPT: &str = "interrupt";
+pub const MCP_STATUS: &str = "mcp_status";
+pub const LIST_MCP_TOOLS: &str = "list_mcp_tools";
+
+/// All 17 canonical protocol method names (13 v1.0 + 4 v1.1).
 pub const ALL: &[&str] = &[
     HEALTH,
     CONFIG_UPDATE,
@@ -29,6 +35,20 @@ pub const ALL: &[&str] = &[
     SPEAK,
     CANCEL,
     SHUTDOWN,
+    VISUAL_ANNOTATION,
+    INTERRUPT,
+    MCP_STATUS,
+    LIST_MCP_TOOLS,
+];
+
+/// v1.1 screen perception & GUI automation tools executed via `mana-platform`.
+pub const GUI_TOOLS: &[&str] = &[
+    "capture_screen",
+    "inspect_ui_tree",
+    "get_cursor_position",
+    "click_at",
+    "scroll_at",
+    "press_key_combo",
 ];
 
 /// Sensitive OS actions that MUST NEVER execute without explicit user confirmation.
@@ -51,4 +71,9 @@ pub const SENSITIVE_TOOLS: &[&str] = &[
 /// Returns `true` if `tool` requires explicit user confirmation before execution.
 pub fn is_sensitive_tool(tool: &str) -> bool {
     SENSITIVE_TOOLS.contains(&tool)
+}
+
+/// Returns `true` if `tool` is one of the v1.1 screen perception / GUI automation tools.
+pub fn is_gui_tool(tool: &str) -> bool {
+    GUI_TOOLS.contains(&tool)
 }

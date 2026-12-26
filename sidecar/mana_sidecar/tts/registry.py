@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+import threading
 
-from .base import SynthResult, TtsProvider, normalize_for_speech
+from .base import SynthResult, TtsCancelledError, TtsProvider, normalize_for_speech
 from .edge import EdgeTtsProvider
 from .piper import PiperTtsProvider
 
@@ -21,7 +22,14 @@ class NullTtsProvider(TtsProvider):
     def is_available(self) -> bool:
         return True
 
-    def synthesize(self, text: str) -> SynthResult:
+    def synthesize(
+        self,
+        text: str,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> SynthResult:
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsCancelledError("TTS synthesis cancelled")
         return SynthResult(
             provider=self.name,
             text=normalize_for_speech(text),

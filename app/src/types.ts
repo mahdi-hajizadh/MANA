@@ -34,6 +34,149 @@ export type LlmProvider = "ollama" | "openai_compatible";
 export type TtsProvider = "piper" | "espeak" | "sapi" | "edge";
 export type SttDevice = "auto" | "cuda" | "cpu";
 
+// ---------- Mana v1.1: Visual Guide & Dry-Run Overlay ----------
+
+export type VisualAnnotationOp = "show" | "append" | "clear";
+
+export type VisualAnnotationKind =
+  | "box"
+  | "arrow"
+  | "label"
+  | "cursor_target"
+  | "dry_run_click";
+
+export interface VisualAnnotationItem {
+  id: string;
+  kind: VisualAnnotationKind;
+  x: number;
+  y: number;
+  width?: number | null;
+  height?: number | null;
+  screen_width: number;
+  screen_height: number;
+  normalized: boolean;
+  label?: string | null;
+  color?: string | null;
+  duration_ms?: number | null;
+  request_id?: string | null;
+  action_summary?: string | null;
+  risk_level?: "low" | "high" | string | null;
+}
+
+export interface VisualAnnotationParams {
+  op: VisualAnnotationOp;
+  annotations: VisualAnnotationItem[];
+  clear_ids?: string[] | null;
+  screen_width?: number | null;
+  screen_height?: number | null;
+}
+
+export type VisualAnnotationPayload = VisualAnnotationParams;
+
+// ---------- Mana v1.1: Barge-in & Kill Switch ----------
+
+export type InterruptReason =
+  | "barge_in"
+  | "kill_switch"
+  | "user_cancel"
+  | "esc_double_tap";
+
+export interface InterruptResult {
+  interrupted: boolean;
+  reason: InterruptReason;
+  cancelled_utterances: number;
+  cancelled_actions: number;
+  cleared_annotations: boolean;
+  overlay_state: OverlayState;
+}
+
+export interface InterruptEventPayload {
+  reason: InterruptReason;
+  message_fa?: string | null;
+  overlay_state?: OverlayState | null;
+  cleared_annotations?: boolean;
+}
+
+export interface BargeInSettings {
+  enabled: boolean;
+  energy_multiplier: number;
+  fallback_rms_threshold: number;
+  min_speech_prob: number;
+  min_speech_frames: number;
+  grace_ms: number;
+  cooldown_ms: number;
+  auto_capture_utterance: boolean;
+}
+
+export interface KillSwitchSettings {
+  enabled: boolean;
+  key: string;
+  window_ms: number;
+  min_interval_ms: number;
+}
+
+// ---------- Mana v1.1: Vision Config ----------
+
+export interface VisionConfig {
+  enabled: boolean;
+  provider: LlmProvider;
+  base_url: string;
+  model: string;
+  api_key: string | null;
+  timeout_s: number;
+  max_image_width: number;
+  dry_run_gui_actions: boolean;
+  ocr_fallback: boolean;
+}
+
+// ---------- Mana v1.1: MCP Client ----------
+
+export type McpTransport = "stdio" | "http";
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  transport: McpTransport;
+  command: string | null;
+  args: string[];
+  env: Record<string, string>;
+  url: string | null;
+  headers: Record<string, string>;
+  enabled: boolean;
+  require_confirmation: boolean;
+  trusted_tools: string[];
+  timeout_s: number;
+}
+
+export interface McpServerStatus {
+  id: string;
+  name: string;
+  transport: McpTransport;
+  enabled: boolean;
+  connected: boolean;
+  tool_count: number;
+  error?: string | null;
+}
+
+export interface McpStatusResult {
+  servers: McpServerStatus[];
+  total_tools: number;
+}
+
+export interface McpToolDescriptor {
+  namespaced_name: string;
+  server_id: string;
+  name: string;
+  description: string;
+  requires_confirmation: boolean;
+  read_only_hint?: boolean | null;
+  input_schema: Record<string, unknown>;
+}
+
+export interface ListMcpToolsResult {
+  tools: McpToolDescriptor[];
+}
+
 export interface AppSettings {
   onboarding_completed: boolean;
   language: string;
@@ -52,6 +195,10 @@ export interface AppSettings {
   llm_base_url: string;
   openai_api_key: string | null;
   cloud_mode: boolean;
+  vision: VisionConfig;
+  barge_in: BargeInSettings;
+  kill_switch: KillSwitchSettings;
+  mcp_servers: McpServerConfig[];
 }
 
 export interface AudioDevice {
@@ -78,6 +225,9 @@ export interface PlatformCaps {
   can_type_text: boolean;
   can_read_clipboard: boolean;
   has_native_indexer: boolean;
+  screen_capture?: boolean;
+  ui_tree_inspection?: boolean;
+  gui_input?: boolean;
 }
 
 export interface SidecarHealth {

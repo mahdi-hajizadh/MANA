@@ -81,6 +81,73 @@ pub enum UserFolder {
     Videos,
 }
 
+/// Captured primary screen image encoded as PNG base64.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenCapture {
+    pub width: u32,
+    pub height: u32,
+    pub mime_type: String,
+    pub png_base64: String,
+    pub saved_path: Option<PathBuf>,
+}
+
+/// Screen-space bounding box of a UI element in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Accessible UI element discovered via OS accessibility APIs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiElement {
+    pub id: String,
+    pub role: String,
+    pub name: String,
+    pub value: Option<String>,
+    pub bounds: Option<UiBounds>,
+    pub enabled: bool,
+    pub focused: bool,
+    pub children_count: usize,
+}
+
+/// Snapshot of the active window's accessibility tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiTree {
+    pub app_name: String,
+    pub window_title: String,
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub elements: Vec<UiElement>,
+    pub truncated: bool,
+}
+
+/// Mouse button for synthetic GUI clicks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// Click count/kind for synthetic GUI clicks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClickKind {
+    Single,
+    Double,
+}
+
+/// Current pointer coordinates on screen in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CursorPosition {
+    pub x: i32,
+    pub y: i32,
+}
+
 /// Capabilities reported by the active OS backend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformCapabilities {
@@ -92,4 +159,7 @@ pub struct PlatformCapabilities {
     pub can_type_text: bool,
     pub can_read_clipboard: bool,
     pub has_native_indexer: bool,
+    pub screen_capture: bool,
+    pub ui_tree_inspection: bool,
+    pub gui_input: bool,
 }

@@ -1,11 +1,13 @@
 use mana_audio::{
     compute_rms, compute_zcr, decode_base64, encode_base64, encode_pcm16_base64,
     le_bytes_to_pcm16, list_input_devices, noise_frame, pcm16_to_le_bytes, silence_frame,
-    sine_wave_frame, speech_like_frame, AudioPipeline, CaptureBackend, EnergyVad, EnergyVadConfig,
-    FallbackWakeEngine, MockAudioSource, MockWakeEngine, PcmRingBuffer, PipelineConfig,
+    sine_wave_frame, speech_like_frame, AssistantActivity, AudioPipeline, BargeInConfig,
+    CaptureBackend, EnergyVad, EnergyVadConfig, FallbackWakeEngine, KillSwitchConfig,
+    KillSwitchDetector, MockAudioSource, MockWakeEngine, PcmRingBuffer, PipelineConfig,
     PipelineEvent, PipelineState, SubprocessAudioSource, VadEngine, WakeWordEngine, CHANNELS,
     FRAME_SAMPLES, SAMPLE_RATE,
 };
+use std::time::{Duration, Instant};
 
 #[test]
 fn canonical_audio_constants_match_spec() {
@@ -237,6 +239,7 @@ fn pipeline_end_to_end_preserves_preroll_and_emits_valid_base64_pcm() {
         start_timeout_ms: 1_000,
         silence_end_ms: 240,     // 3 frames of silence ends utterance
         max_utterance_ms: 5_000,
+        ..Default::default()
     };
 
     let mut pipeline = AudioPipeline::new(source, vad, wake, config);
@@ -304,6 +307,7 @@ fn pipeline_emits_utterance_timeout_when_no_speech_starts() {
         start_timeout_ms: 240,
         silence_end_ms: 400,
         max_utterance_ms: 5_000,
+        ..Default::default()
     };
 
     let mut pipeline = AudioPipeline::new(source, vad, wake, config);
@@ -343,6 +347,7 @@ fn pipeline_truncates_utterance_at_max_duration() {
         start_timeout_ms: 2_000,
         silence_end_ms: 2_000,
         max_utterance_ms: 320, // 4 frames max total (5120 samples)
+        ..Default::default()
     };
 
     let mut pipeline = AudioPipeline::new(source, vad, wake, config);
@@ -407,4 +412,359 @@ fn pipeline_flushes_active_speech_on_eof() {
     }
     assert_eq!(pipeline.next_event().unwrap(), PipelineEvent::EndOfStream);
     assert_eq!(pipeline.state(), PipelineState::Idle);
+}
+
+#[test]
+fn barge_in_fires_during_speaking_after_grace_and_captures_interrupting_utterance() {
+    let loud_1 = speech_like_frame(FRAME_SAMPLES, 9_000, SAMPLE_RATE, 0);
+    let loud_2 = speech_like_frame(FRAME_SAMPLES, 11_000, SAMPLE_RATE, FRAME_SAMPLES);
+    let silence = silence_frame(FRAME_SAMPLES);
+    let expected_peak = compute_rms(&loud_1).max(compute_rms(&loud_2));
+
+    let frames = vec![
+        loud_1.clone(), // frame 0: suppressed (grace 0..160ms)
+        loud_2.clone(), // frame 1: suppressed (grace 80..160ms)
+        loud_1.clone(), // frame 2: speech 1/2
+        loud_2.clone(), // frame 3: speech 2/2 -> BargeInDetected
+        silence.clone(), // frame 4: trailing silence 1/2
+        silence.clone(), // frame 5: trailing silence 2/2 -> UtteranceCaptured
+    ];
+
+    let source = MockAudioSource::from_frames(frames);
+    let vad = EnergyVad::new(EnergyVadConfig {
+        speech_hangover_frames: 0,
+        ..Default::default()
+    });
+    let wake = MockWakeEngine::on_energy_threshold("hey_mana", 0.99, 0.01, 0);
+    let config = PipelineConfig {
+        pre_roll_ms: 160,    // 2 frames -> keeps loud_1 + loud_2 that triggered barge-in
+        silence_end_ms: 160, // 2 silence frames end utterance
+        barge_in: BargeInConfig {
+            enabled: true,
+            energy_multiplier: 2.5,
+            min_speech_frames: 2,
+            grace_ms: 160,
+            cooldown_ms: 240,
+            auto_capture_utterance: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut pipeline = AudioPipeline::new(source, vad, wake, config);
+    pipeline.start();
+    pipeline.set_assistant_speaking(true);
+    assert_eq!(pipeline.assistant_activity(), AssistantActivity::Speaking);
+    assert!(pipeline.is_barge_in_monitoring());
+
+    // Frame 0 (grace) — repeated set_assistant_speaking(true) must NOT reset grace timer.
+    assert!(pipeline.poll().unwrap().is_none());
+    pipeline.set_assistant_speaking(true);
+    // Frame 1 (grace)
+    assert!(pipeline.poll().unwrap().is_none());
+    // Frame 2 (first speech frame after grace, still debouncing)
+    assert!(pipeline.poll().unwrap().is_none());
+
+    // Frame 3 triggers BargeInDetected (and must NOT be stolen by MockWakeEngine).
+    match pipeline.poll().unwrap().expect("expected BargeInDetected") {
+        PipelineEvent::BargeInDetected {
+            peak_rms,
+            speech_frames,
+        } => {
+            assert_eq!(speech_frames, 2);
+            assert!((peak_rms - expected_peak).abs() < 1e-5);
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+    assert_eq!(pipeline.state(), PipelineState::RecordingUtterance);
+    assert_eq!(pipeline.assistant_activity(), AssistantActivity::Listening);
+
+    // Silence frames finish the interrupting utterance and preserve the triggering frames.
+    match pipeline.next_event().unwrap() {
+        PipelineEvent::UtteranceCaptured {
+            samples,
+            duration_ms,
+            ..
+        } => {
+            assert_eq!(samples.len(), 4 * FRAME_SAMPLES);
+            assert_eq!(&samples[..FRAME_SAMPLES], loud_1.as_slice());
+            assert_eq!(&samples[FRAME_SAMPLES..2 * FRAME_SAMPLES], loud_2.as_slice());
+            assert_eq!(duration_ms, 320);
+        }
+        other => panic!("expected UtteranceCaptured, got {other:?}"),
+    }
+    assert_eq!(pipeline.state(), PipelineState::WaitingForWake);
+    assert_eq!(pipeline.assistant_activity(), AssistantActivity::Idle);
+}
+
+#[test]
+fn barge_in_fires_during_acting_and_speaking_false_does_not_clobber_acting() {
+    let speech = speech_like_frame(FRAME_SAMPLES, 10_000, SAMPLE_RATE, 0);
+    let frames = vec![speech.clone(), speech.clone(), speech];
+
+    let source = MockAudioSource::from_frames(frames);
+    let vad = EnergyVad::with_defaults();
+    let wake = FallbackWakeEngine::default();
+    let config = PipelineConfig {
+        barge_in: BargeInConfig {
+            enabled: true,
+            min_speech_frames: 2,
+            grace_ms: 0,
+            cooldown_ms: 0,
+            auto_capture_utterance: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut pipeline = AudioPipeline::new(source, vad, wake, config);
+    pipeline.start();
+    pipeline.set_assistant_activity(AssistantActivity::Acting);
+    pipeline.set_assistant_speaking(false); // must preserve Acting
+    assert_eq!(pipeline.assistant_activity(), AssistantActivity::Acting);
+    assert!(pipeline.is_barge_in_monitoring());
+
+    assert!(pipeline.poll().unwrap().is_none());
+    match pipeline.poll().unwrap().expect("expected BargeInDetected") {
+        PipelineEvent::BargeInDetected {
+            peak_rms,
+            speech_frames,
+        } => {
+            assert_eq!(speech_frames, 2);
+            assert!(peak_rms > 0.1);
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+    // With auto_capture_utterance = false, pipeline remains in WaitingForWake and preserves pre-roll.
+    assert_eq!(pipeline.state(), PipelineState::WaitingForWake);
+    assert_eq!(pipeline.assistant_activity(), AssistantActivity::Idle);
+    assert_eq!(pipeline.pre_roll_len(), 2 * FRAME_SAMPLES);
+}
+
+#[test]
+fn barge_in_rejects_short_clicks_static_dc_and_low_echo() {
+    let speech = speech_like_frame(FRAME_SAMPLES, 10_000, SAMPLE_RATE, 0);
+    let silence = silence_frame(FRAME_SAMPLES);
+    // Low speech-like echo: RMS > base EnergyVad threshold (0.018), but < barge-in (0.018 * 3.0 = 0.054).
+    let echo = speech_like_frame(FRAME_SAMPLES, 1_500, SAMPLE_RATE, 0);
+    assert!(compute_rms(&echo) > 0.018);
+    assert!(compute_rms(&echo) < 0.018 * 3.0);
+
+    let dc = vec![10_000i16; FRAME_SAMPLES];
+    let static_click: Vec<i16> = (0..FRAME_SAMPLES)
+        .map(|i| if i % 2 == 0 { 10_000 } else { -10_000 })
+        .collect();
+
+    let frames = vec![
+        // Single speech burst broken by silence (never reaches 3 consecutive frames).
+        speech.clone(),
+        speech.clone(),
+        silence.clone(),
+        speech.clone(),
+        silence,
+        // Speaker echo below stricter threshold.
+        echo.clone(),
+        echo.clone(),
+        echo,
+        // Loud DC hum and high-frequency static rejected by VAD probability/ZCR gate.
+        dc.clone(),
+        dc.clone(),
+        dc,
+        static_click.clone(),
+        static_click.clone(),
+        static_click,
+    ];
+
+    let source = MockAudioSource::from_frames(frames);
+    let vad = EnergyVad::with_defaults();
+    let wake = FallbackWakeEngine::default();
+    let config = PipelineConfig {
+        barge_in: BargeInConfig {
+            enabled: true,
+            energy_multiplier: 3.0,
+            min_speech_frames: 3,
+            grace_ms: 0,
+            cooldown_ms: 0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut pipeline = AudioPipeline::new(source, vad, wake, config);
+    pipeline.start();
+    pipeline.set_assistant_speaking(true);
+
+    for i in 0..14 {
+        assert!(
+            pipeline.poll().unwrap().is_none(),
+            "unexpected barge-in on frame {i}"
+        );
+    }
+    assert_eq!(pipeline.next_event().unwrap(), PipelineEvent::EndOfStream);
+}
+
+#[test]
+fn barge_in_respects_cooldown_disabled_and_idle_states() {
+    let speech = speech_like_frame(FRAME_SAMPLES, 10_000, SAMPLE_RATE, 0);
+    let frames = vec![
+        speech.clone(), // 0: trigger #1 (min_speech_frames = 1)
+        speech.clone(), // 1: cooldown 1/2
+        speech.clone(), // 2: cooldown 2/2
+        speech,         // 3: trigger #2
+    ];
+
+    let source = MockAudioSource::from_frames(frames);
+    let vad = EnergyVad::with_defaults();
+    let wake = FallbackWakeEngine::default();
+    let config = PipelineConfig {
+        barge_in: BargeInConfig {
+            enabled: true,
+            min_speech_frames: 1,
+            grace_ms: 0,
+            cooldown_ms: 160, // 2 frames
+            auto_capture_utterance: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut pipeline = AudioPipeline::new(source, vad, wake, config);
+    // PipelineState::Idle suppresses everything even if speaking is set.
+    pipeline.set_assistant_speaking(true);
+    assert!(!pipeline.is_barge_in_monitoring());
+    assert!(pipeline.poll().unwrap().is_none());
+
+    pipeline.start();
+    // Trigger #1
+    assert!(matches!(
+        pipeline.poll().unwrap(),
+        Some(PipelineEvent::BargeInDetected { .. })
+    ));
+    // Re-enter Speaking immediately — cooldown must still suppress next 2 frames.
+    pipeline.set_assistant_speaking(true);
+    assert!(pipeline.poll().unwrap().is_none());
+    assert!(pipeline.poll().unwrap().is_none());
+    // Frame 3 triggers #2 after cooldown expired.
+    assert!(matches!(
+        pipeline.poll().unwrap(),
+        Some(PipelineEvent::BargeInDetected { .. })
+    ));
+
+    // When AssistantActivity::Idle, loud speech never triggers barge-in.
+    let source = MockAudioSource::from_frames(vec![speech_like_frame(
+        FRAME_SAMPLES,
+        10_000,
+        SAMPLE_RATE,
+        0,
+    ); 4]);
+    let mut idle_pipeline = AudioPipeline::new(
+        source,
+        EnergyVad::with_defaults(),
+        FallbackWakeEngine::default(),
+        PipelineConfig {
+            barge_in: BargeInConfig {
+                min_speech_frames: 1,
+                grace_ms: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    idle_pipeline.start();
+    assert!(!idle_pipeline.is_barge_in_monitoring());
+    for _ in 0..4 {
+        assert!(idle_pipeline.poll().unwrap().is_none());
+    }
+
+    // When barge_in.enabled == false, wake detection continues to run during Speaking.
+    let source = MockAudioSource::from_frames(vec![speech_like_frame(
+        FRAME_SAMPLES,
+        10_000,
+        SAMPLE_RATE,
+        0,
+    ); 3]);
+    let mut disabled_pipeline = AudioPipeline::new(
+        source,
+        EnergyVad::with_defaults(),
+        MockWakeEngine::on_frame_indices("hey_mana", 0.9, [1]),
+        PipelineConfig {
+            barge_in: BargeInConfig {
+                enabled: false,
+                min_speech_frames: 1,
+                grace_ms: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    disabled_pipeline.start();
+    disabled_pipeline.set_assistant_speaking(true);
+    assert!(!disabled_pipeline.is_barge_in_monitoring());
+    assert!(disabled_pipeline.poll().unwrap().is_none());
+    assert!(matches!(
+        disabled_pipeline.poll().unwrap(),
+        Some(PipelineEvent::WakeDetected(_))
+    ));
+}
+
+#[test]
+fn kill_switch_detector_handles_double_tap_windows_keys_and_reset() {
+    let mut ks = KillSwitchDetector::default();
+    assert_eq!(ks.config().window_ms, 800);
+    assert!(!ks.has_pending_tap());
+
+    // Single tap does not trigger.
+    assert!(!ks.record_tap_at_ms(1_000));
+    assert!(ks.has_pending_tap());
+    assert!(!ks.is_expired_at_ms(1_800));
+    assert!(ks.is_expired_at_ms(1_801));
+
+    // Tap right at boundary (800ms) triggers and resets.
+    assert!(ks.record_tap_at_ms(1_800));
+    assert!(!ks.has_pending_tap());
+
+    // 3rd rapid tap does NOT immediately re-trigger; 4th tap triggers a fresh double-tap.
+    assert!(!ks.record_tap_at_ms(1_900));
+    assert!(ks.record_tap_at_ms(2_100));
+
+    // Slow tap (> 800ms) does not trigger, but re-arms the new tap.
+    assert!(!ks.record_tap_at_ms(3_000));
+    assert!(!ks.record_tap_at_ms(3_801));
+    assert!(ks.has_pending_tap());
+    assert!(ks.record_tap_at_ms(4_200));
+
+    // Key matching: Escape / esc aliases + unrelated key cancels pending tap.
+    assert!(!ks.record_key_at_ms("Esc", 5_000));
+    assert!(ks.record_key_at_ms("ESCAPE", 5_300));
+    assert!(!ks.record_key_at_ms("Escape", 6_000));
+    assert!(!ks.record_key_at_ms("a", 6_100)); // clears pending Esc
+    assert!(!ks.has_pending_tap());
+    assert!(!ks.record_key_at_ms("Escape", 6_200)); // treated as first tap
+
+    // Bounce suppression via min_interval_ms.
+    ks.set_config(KillSwitchConfig {
+        key: "F12".to_string(),
+        window_ms: 500,
+        min_interval_ms: 40,
+        enabled: true,
+    });
+    assert!(!ks.record_key_at_ms("f12", 100));
+    assert!(!ks.record_key_at_ms("f12", 120)); // ignored bounce
+    assert!(ks.record_key_at_ms("F12", 250)); // triggers against original tap at 100
+
+    // Disabled detector never triggers.
+    ks.set_config(KillSwitchConfig {
+        enabled: false,
+        ..Default::default()
+    });
+    assert!(!ks.record_tap_at_ms(0));
+    assert!(!ks.record_tap_at_ms(100));
+
+    // Deterministic Instant API.
+    let mut inst_ks = KillSwitchDetector::with_window_ms(400);
+    let t0 = Instant::now();
+    assert!(!inst_ks.record_key_at("esc", t0));
+    assert!(inst_ks.record_key_at("Escape", t0 + Duration::from_millis(250)));
+    assert!(!inst_ks.record_tap_at(t0 + Duration::from_millis(300)));
+    assert!(!inst_ks.record_tap_at(t0 + Duration::from_millis(900)));
 }

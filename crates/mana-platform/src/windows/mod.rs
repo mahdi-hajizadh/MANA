@@ -4,6 +4,7 @@ pub mod apps;
 pub mod audio;
 pub mod clipboard;
 pub mod display;
+pub mod gui;
 pub mod helpers;
 pub mod system;
 
@@ -11,8 +12,9 @@ use crate::error::PlatformResult;
 use crate::indexer::FileIndexer;
 use crate::jalali::current_datetime_info;
 use crate::types::{
-    AppEntry, BatteryInfo, DateTimeInfo, DisplaySession, FileHit, MediaAction,
-    PlatformCapabilities, PowerAction, UserFolder, WindowAction,
+    AppEntry, BatteryInfo, ClickKind, CursorPosition, DateTimeInfo, DisplaySession, FileHit,
+    MediaAction, MouseButton, PlatformCapabilities, PowerAction, ScreenCapture, UiTree,
+    UserFolder, WindowAction,
 };
 use crate::SystemBackend;
 use std::path::{Path, PathBuf};
@@ -52,6 +54,9 @@ impl SystemBackend for WindowsBackend {
             can_type_text: true,
             can_read_clipboard: true,
             has_native_indexer: true,
+            screen_capture: true,
+            ui_tree_inspection: true,
+            gui_input: true,
         }
     }
 
@@ -164,5 +169,36 @@ impl SystemBackend for WindowsBackend {
 
     fn take_screenshot(&self) -> PlatformResult<PathBuf> {
         system::take_screenshot()
+    }
+
+    fn capture_screen(&self) -> PlatformResult<ScreenCapture> {
+        gui::capture_screen()
+    }
+
+    fn inspect_ui_tree(&self, max_depth: usize, max_elements: usize) -> PlatformResult<UiTree> {
+        gui::inspect_ui_tree(max_depth, max_elements)
+    }
+
+    fn get_cursor_position(&self) -> PlatformResult<CursorPosition> {
+        gui::get_cursor_position()
+    }
+
+    fn click_at(
+        &self,
+        x: i32,
+        y: i32,
+        button: MouseButton,
+        kind: ClickKind,
+        confirmed: bool,
+    ) -> PlatformResult<()> {
+        gui::click_at(x, y, button, kind, confirmed)
+    }
+
+    fn scroll_at(&self, x: i32, y: i32, delta_x: i32, delta_y: i32) -> PlatformResult<()> {
+        gui::scroll_at(x, y, delta_x, delta_y)
+    }
+
+    fn press_key_combo(&self, keys: &[String], confirmed: bool) -> PlatformResult<()> {
+        gui::press_key_combo(keys, confirmed)
     }
 }

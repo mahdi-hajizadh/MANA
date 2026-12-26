@@ -2,6 +2,7 @@
 
 pub mod encoding;
 pub mod error;
+pub mod kill_switch;
 pub mod pipeline;
 pub mod ring_buffer;
 pub mod source;
@@ -12,7 +13,10 @@ pub use encoding::{
     decode_base64, encode_base64, encode_pcm16_base64, le_bytes_to_pcm16, pcm16_to_le_bytes,
 };
 pub use error::AudioError;
-pub use pipeline::{AudioPipeline, PipelineConfig, PipelineEvent, PipelineState};
+pub use kill_switch::{KillSwitchConfig, KillSwitchDetector};
+pub use pipeline::{
+    AssistantActivity, AudioPipeline, BargeInConfig, PipelineConfig, PipelineEvent, PipelineState,
+};
 pub use ring_buffer::PcmRingBuffer;
 pub use source::{
     list_input_devices, noise_frame, silence_frame, sine_wave_frame, speech_like_frame,

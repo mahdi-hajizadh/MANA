@@ -1,6 +1,6 @@
-# Mana v1.0 — JSON-RPC IPC Protocol Specification
+# Mana v1.0 / v1.1 — JSON-RPC IPC Protocol Specification
 
-- **Protocol Version:** `"1.0"`
+- **Protocol Version:** `"1.0"` *(Mana v1.1 adds 4 backward-compatible methods, 6 GUI tool names, and optional `vision` / `mcp_servers` fields on `config_update` without bumping the wire version.)*
 - **Transport:** Newline-delimited UTF-8 JSON (`NDJSON`, one JSON object per `\n`) over `stdin` (Rust → Sidecar) and `stdout` (Sidecar → Rust).
 - **Logging:** Sidecar diagnostic logs MUST go exclusively to `stderr` (or log files), **NEVER** to `stdout`.
 - **Framing:** Every message MUST include `"jsonrpc": "2.0"` and `"protocol_version": "1.0"`.
@@ -72,7 +72,7 @@
 
 ---
 
-## 3. Canonical Methods (13 Core Messages)
+## 3. Canonical Methods (17 Messages: 13 v1.0 Core + 4 v1.1 Extensions)
 
 ### 3.1 `health` (Request: Rust → Sidecar)
 Verifies sidecar liveness and reports detected hardware & loaded providers.
@@ -112,9 +112,37 @@ Pushes runtime configuration changes from Settings / Onboarding.
   "chat_model": "partai/dorna-llama3:8b-instruct-q4_0",
   "llm_base_url": "http://127.0.0.1:11434",
   "openai_api_key": null,
-  "wake_word": "hey_mana"
+  "wake_word": "hey_mana",
+  "vision": {
+    "enabled": true,
+    "provider": "ollama",
+    "base_url": "http://127.0.0.1:11434",
+    "model": "qwen2.5vl:7b",
+    "api_key": null,
+    "timeout_s": 30.0,
+    "max_image_width": 1280,
+    "dry_run_gui_actions": true,
+    "ocr_fallback": true
+  },
+  "mcp_servers": [
+    {
+      "id": "github",
+      "name": "GitHub",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": {},
+      "url": null,
+      "headers": {},
+      "enabled": true,
+      "require_confirmation": true,
+      "trusted_tools": ["list_issues"],
+      "timeout_s": 20.0
+    }
+  ]
 }
 ```
+*(v1.1: `vision` and `mcp_servers` are optional and omitted when unset for full v1.0 backward compatibility. `transport` is `"stdio" | "http"`.)*
 - **Result:** `{ "applied": true }`
 
 ### 3.3 `wake_detected` (Notification: Rust → Sidecar)
@@ -197,8 +225,15 @@ Requests an OS/platform action executed by `crates/mana-platform`.
   - `get_clipboard`, `set_clipboard`, `type_text`
   - `get_active_window`, `window_control`, `media_control`
   - `open_app`, `close_app`, `list_apps`
-  - `find_files`, `open_path`, `open_folder`, `print_file`, `open_url`, `open_settings`
+  - `find_files`, `open_path`, `open_folder`, `print_file`, `delete_file`, `open_url`, `open_settings`
   - `take_screenshot`
+  - **v1.1 screen perception & GUI automation tools:**
+    - `capture_screen` — returns `{ width, height, mime_type: "image/png", png_base64, saved_path }`
+    - `inspect_ui_tree` — args `{ max_depth?, max_elements? }`, returns `{ app_name, window_title, screen_width, screen_height, elements[], truncated }`
+    - `get_cursor_position` — returns `{ x, y }`
+    - `click_at` — args `{ x, y, button?: "left"|"right"|"middle", kind?: "single"|"double" }` (respects `confirmed` safety flag)
+    - `scroll_at` — args `{ x, y, delta_x, delta_y }`
+    - `press_key_combo` — args `{ keys: string[] }` (respects `confirmed` safety flag for high-risk combos)
 
 ### 3.8 `tool_result` (Response / Notification: Rust → Sidecar)
 Returned as the JSON-RPC `result` of `tool_call` (and also representable as standalone payload `ToolResultPayload` for event streams/tests):
@@ -261,3 +296,110 @@ Cancels active speech/LLM generation (barge-in or tray/overlay cancel button).
 Gracefully terminates timers, TTS, and the sidecar process.
 - **Params:** `{ "timeout_ms": 3000 }`
 - **Result:** `{ "bye": true }`
+
+---
+
+## 4. Mana v1.1 Extension Methods
+
+See [V1_1_DESIGN.md](./V1_1_DESIGN.md) for end-to-end flows and safety invariants.
+
+### 3.14 `visual_annotation` (Notification: Sidecar → Rust)
+Updates the transparent Visual Guide & Dry-Run Overlay window.
+- **Valid `op` values:** `"show" | "append" | "clear"`
+- **Valid `kind` values:** `"box" | "arrow" | "label" | "cursor_target" | "dry_run_click"`
+- **Params:**
+```json
+{
+  "op": "show",
+  "annotations": [
+    {
+      "id": "dry-001",
+      "kind": "dry_run_click",
+      "x": 640.0,
+      "y": 360.0,
+      "width": 120.0,
+      "height": 44.0,
+      "screen_width": 1920,
+      "screen_height": 1080,
+      "normalized": false,
+      "label": "ارسال",
+      "color": "#f59e0b",
+      "duration_ms": null,
+      "request_id": "cfm-dry-001",
+      "action_summary": "کلیک روی دکمه ارسال",
+      "risk_level": "high"
+    }
+  ],
+  "clear_ids": null,
+  "screen_width": 1920,
+  "screen_height": 1080
+}
+```
+- **Dry-run approval:** When the user clicks Approve or Cancel on a `dry_run_click` card, the host reuses `confirm_response` with `confirm_id = item.request_id`.
+
+### 3.15 `interrupt` (Request or Notification: Rust → Sidecar)
+Instant override for barge-in, global kill switch, or double-tap `Esc`. Handled **inline** on the sidecar reader loop so it preempts active work immediately.
+- **Valid `reason` values:** `"barge_in" | "kill_switch" | "user_cancel" | "esc_double_tap"`
+- **Params:**
+```json
+{
+  "reason": "esc_double_tap",
+  "cancel_tts": true,
+  "cancel_actions": true,
+  "clear_annotations": true,
+  "next_overlay_state": "idle"
+}
+```
+*(Only `reason` is required; boolean flags default to `true`.)*
+- **Result (when sent as a Request):**
+```json
+{
+  "interrupted": true,
+  "reason": "esc_double_tap",
+  "cancelled_utterances": 1,
+  "cancelled_actions": 1,
+  "cleared_annotations": true,
+  "overlay_state": "idle"
+}
+```
+
+### 3.16 `mcp_status` (Request: Rust → Sidecar)
+Queries runtime connection status of all configured MCP servers.
+- **Params:** `{}`
+- **Result:**
+```json
+{
+  "servers": [
+    {
+      "id": "github",
+      "name": "GitHub",
+      "transport": "stdio",
+      "enabled": true,
+      "connected": true,
+      "tool_count": 3,
+      "error": null
+    }
+  ],
+  "total_tools": 3
+}
+```
+
+### 3.17 `list_mcp_tools` (Request: Rust → Sidecar)
+Lists discovered MCP tools (optionally filtered by `server_id`).
+- **Params:** `{ "server_id": null }`
+- **Result:**
+```json
+{
+  "tools": [
+    {
+      "namespaced_name": "mcp__github__list_issues",
+      "server_id": "github",
+      "name": "list_issues",
+      "description": "List repository issues",
+      "requires_confirmation": false,
+      "read_only_hint": true,
+      "input_schema": { "type": "object", "properties": {} }
+    }
+  ]
+}
+```

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,10 +12,19 @@ from typing import Any, Callable
 
 from .asr_fix import fix_asr
 from .intent import Intent, classify
-from .llm import TOOL_SCHEMAS, LlmProvider
+from .llm import TOOL_SCHEMAS, LlmProvider, merge_tool_schemas
+from .mcp_client import McpCancelledError, McpManager
 from .memory import Memory
 from .protocol import SENSITIVE_TOOLS, ToolResult
 from .timers import TimerManager
+from .vision import (
+    GuiActionPlan,
+    VisionCancelledError,
+    VisionEngine,
+    VisualAnnotationSpec,
+    classify_risk,
+    is_visual_guide_question,
+)
 from .web_and_files import (
     create_file,
     detect_file_type,
@@ -27,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 ToolExecutor = Callable[[str, dict[str, Any], bool], ToolResult]
 ConfirmEmitter = Callable[[str, str, dict[str, Any], str, str], None]
+VisualAnnotationEmitter = Callable[..., None]
 
 SYSTEM_PROMPT = (
     "You are Mana (مانا), a friendly Persian desktop companion and cross-platform voice assistant. "
@@ -35,6 +46,9 @@ SYSTEM_PROMPT = (
     "If greeting or small talk, DO NOT call tools — answer warmly. "
     "Always reply in spoken Persian only (no English words, no Latin letters, no emoji). "
     "If they ask for a computer action OR a fact from the web, USE tools. "
+    "Prefer native OS tools first. Use describe_screen / guide_on_screen ONLY when the user asks "
+    "about what is on screen or where an element is. Use gui_click / gui_scroll / gui_key_combo "
+    "ONLY when native OS tools cannot perform the GUI interaction. "
     "After tools, reply with one short Persian status line only. "
     "Use get_datetime / get_battery for ساعت و تاریخ و باتری. "
     "Use web_answer for دانش عمومی / خبر / «کیه» / «چیه». "
@@ -245,7 +259,133 @@ def _confirm_summary(tool: str, args: dict[str, Any]) -> str:
         return "ری‌استارت سیستم"
     if tool == "empty_recycle_bin":
         return "خالی کردن سطل زباله"
+    if tool == "click_at":
+        return f"کلیک روی مختصات ({args.get('x', 0)}, {args.get('y', 0)})"
+    if tool == "press_key_combo":
+        keys = args.get("keys") or []
+        combo = "+".join(str(k) for k in keys) if isinstance(keys, list) else str(keys)
+        return f"فشردن کلید ترکیبی {combo}"
+    if tool.startswith("mcp__"):
+        return f"اجرای ابزار {tool}"
     return f"اجرای {tool}"
+
+
+_KEY_NAME_MAP: dict[str, str] = {
+    "کنترل": "ctrl",
+    "کنتورل": "ctrl",
+    "ctrl": "ctrl",
+    "control": "ctrl",
+    "آلت": "alt",
+    "الت": "alt",
+    "alt": "alt",
+    "شیفت": "shift",
+    "shift": "shift",
+    "سوپر": "super",
+    "ویندوز": "super",
+    "win": "super",
+    "super": "super",
+    "اینتر": "enter",
+    "enter": "enter",
+    "اسکیپ": "escape",
+    "escape": "escape",
+    "esc": "escape",
+    "تب": "tab",
+    "tab": "tab",
+    "اسپیس": "space",
+    "فاصله": "space",
+    "space": "space",
+    "بک اسپیس": "backspace",
+    "backspace": "backspace",
+    "دیلیت": "delete",
+    "delete": "delete",
+    "اف ۱": "f1",
+    "اف ۲": "f2",
+    "اف ۳": "f3",
+    "اف ۴": "f4",
+    "اف ۵": "f5",
+    "اف ۶": "f6",
+    "اف ۷": "f7",
+    "اف ۸": "f8",
+    "اف ۹": "f9",
+    "اف ۱۰": "f10",
+    "اف ۱۱": "f11",
+    "اف ۱۲": "f12",
+    "سی": "c",
+    "وی": "v",
+    "ایکس": "x",
+    "زد": "z",
+    "اس": "s",
+    "ای": "a",
+    "اف": "f",
+    "دبلیو": "w",
+    "تی": "t",
+    "کیو": "q",
+    "ال": "l",
+}
+
+
+def _parse_key_combo(text: str) -> list[str]:
+    """Parse a key combination like 'Ctrl+C', 'Alt+F4', or 'کنترل سی' into normalized keys."""
+    raw = (text or "").translate(PERSIAN_DIGITS)
+    # First check explicit ASCII/plus notation like Ctrl+Shift+T or Alt+F4
+    plus_match = re.search(
+        r"([A-Za-z0-9]+(?:\s*\+\s*[A-Za-z0-9]+)+)",
+        raw,
+    )
+    if plus_match:
+        parts = [p.strip().lower() for p in plus_match.group(1).split("+") if p.strip()]
+        return [_KEY_NAME_MAP.get(p, p) for p in parts]
+
+    norm = _norm_cmd(raw)
+    for prefix in ("کلید ترکیبی", "ترکیب کلید", "کلیدهای", "کلید", "بزن", "فشار بده", "رو"):
+        norm = norm.replace(prefix, " ")
+    norm = re.sub(r"اف\s+(\d+)", r"f\1", norm)
+    tokens = [tok for tok in norm.split() if tok]
+    keys: list[str] = []
+    for tok in tokens:
+        mapped = _KEY_NAME_MAP.get(tok)
+        if mapped:
+            keys.append(mapped)
+        elif re.fullmatch(r"f(?:[1-9]|1[0-2])", tok) or (len(tok) == 1 and tok.isascii() and tok.isalnum()):
+            keys.append(tok)
+    return keys
+
+
+def _spec_to_annotation_item(
+    spec: VisualAnnotationSpec,
+    *,
+    screen_width: int = 0,
+    screen_height: int = 0,
+    request_id: str | None = None,
+    action_summary: str | None = None,
+    risk_level: str | None = None,
+    kind_override: str | None = None,
+    color_override: str | None = None,
+) -> dict[str, Any]:
+    """Convert a VisionEngine VisualAnnotationSpec into the IPC VisualAnnotationItem dict."""
+    sw = int(spec.screen_width or screen_width or 0)
+    sh = int(spec.screen_height or screen_height or 0)
+    return {
+        "id": str(spec.id),
+        "kind": str(kind_override or spec.kind),
+        "x": float(spec.x),
+        "y": float(spec.y),
+        "width": float(spec.width) if spec.width else None,
+        "height": float(spec.height) if spec.height else None,
+        "screen_width": sw,
+        "screen_height": sh,
+        "normalized": False,
+        "label": spec.label or None,
+        "color": color_override or spec.color or None,
+        "duration_ms": spec.duration_ms,
+        "request_id": request_id,
+        "action_summary": action_summary,
+        "risk_level": risk_level,
+    }
+
+
+def _is_cancelled(cancel_event: threading.Event | None) -> bool:
+    return cancel_event is not None and cancel_event.is_set()
 
 
 class ManaBrain:
@@ -261,6 +401,9 @@ class ManaBrain:
         on_stop_speaking: Callable[[], None] | None = None,
         memory: Memory | None = None,
         base_home: Path | None = None,
+        vision: VisionEngine | None = None,
+        mcp: McpManager | None = None,
+        on_visual_annotation: VisualAnnotationEmitter | None = None,
     ) -> None:
         self.execute_tool = execute_tool
         self.llm = llm
@@ -269,6 +412,52 @@ class ManaBrain:
         self.on_stop_speaking = on_stop_speaking
         self.memory = memory or Memory()
         self.base_home = base_home
+        self.vision = vision
+        self.mcp = mcp
+        self.on_visual_annotation = on_visual_annotation
+        self._pending_has_annotation = False
+
+    def _emit_annotations(
+        self,
+        op: str,
+        annotations: list[dict[str, Any]] | None = None,
+        *,
+        clear_ids: list[str] | None = None,
+        screen_width: int | None = None,
+        screen_height: int | None = None,
+    ) -> None:
+        if self.on_visual_annotation is None:
+            return
+        try:
+            self.on_visual_annotation(
+                op,
+                list(annotations or []),
+                clear_ids,
+                screen_width,
+                screen_height,
+            )
+        except Exception:
+            logger.exception("on_visual_annotation emitter failed")
+
+    def clear_visual_annotations(self) -> None:
+        """Clear any active visual guide or dry-run overlay annotations."""
+        self._pending_has_annotation = False
+        self._emit_annotations("clear", [])
+
+    def cancel_pending_confirmation(self, *, clear_annotations: bool = True) -> bool:
+        """Cancel any pending confirmation request; returns True if one was active."""
+        had_pending = self.memory.pending is not None
+        had_ann = self._pending_has_annotation
+        self.memory.clear_pending()
+        self._pending_has_annotation = False
+        if clear_annotations and had_ann:
+            self._emit_annotations("clear", [])
+        return had_pending
+
+    def _dry_run_enabled(self) -> bool:
+        if self.vision is None:
+            return True
+        return bool(self.vision.config.dry_run_gui_actions)
 
     def _call_host_tool(self, tool: str, args: dict[str, Any], *, confirmed: bool = False) -> ToolResult:
         if tool in SENSITIVE_TOOLS and not confirmed:
@@ -280,17 +469,131 @@ class ManaBrain:
             self.memory.note_tool_failure()
         return result
 
-    def _request_confirmation(self, tool: str, args: dict[str, Any], summary_fa: str = "") -> BrainReply:
-        confirm_id = f"cfm-{uuid.uuid4().hex[:8]}"
+    def _request_confirmation(
+        self,
+        tool: str,
+        args: dict[str, Any],
+        summary_fa: str = "",
+        *,
+        confirm_id: str | None = None,
+        is_dry_run: bool = False,
+    ) -> BrainReply:
+        cid = confirm_id or f"cfm-{uuid.uuid4().hex[:8]}"
         summary = summary_fa or _confirm_summary(tool, args)
         prompt = f"مطمئنی؟ {summary}. بگو بله یا نه."
-        self.memory.set_pending(tool, args, summary, confirm_id=confirm_id)
+        self.memory.set_pending(tool, args, summary, confirm_id=cid)
+        self._pending_has_annotation = is_dry_run
         if self.on_confirm_request is not None:
             try:
-                self.on_confirm_request(confirm_id, tool, dict(args), summary, prompt)
+                self.on_confirm_request(cid, tool, dict(args), summary, prompt)
             except Exception:
                 logger.exception("on_confirm_request emitter failed")
         return BrainReply(reply=prompt, intent="confirm", awaiting_confirm=True)
+
+    def _request_gui_dry_run_confirm(
+        self,
+        host_tool: str,
+        host_args: dict[str, Any],
+        *,
+        label_fa: str,
+        risk_level: str,
+        x: int = 0,
+        y: int = 0,
+        width: int = 0,
+        height: int = 0,
+        screen_width: int = 0,
+        screen_height: int = 0,
+        spec: VisualAnnotationSpec | None = None,
+    ) -> BrainReply:
+        confirm_id = f"cfm-dry-{uuid.uuid4().hex[:8]}"
+        color = "#f59e0b" if risk_level == "high" else "#38bdf8"
+        if spec is not None:
+            item = _spec_to_annotation_item(
+                spec,
+                screen_width=screen_width,
+                screen_height=screen_height,
+                request_id=confirm_id,
+                action_summary=label_fa,
+                risk_level=risk_level,
+                kind_override="dry_run_click",
+                color_override=color,
+            )
+        else:
+            item = {
+                "id": f"dry-{uuid.uuid4().hex[:8]}",
+                "kind": "dry_run_click",
+                "x": float(x),
+                "y": float(y),
+                "width": float(width) if width else None,
+                "height": float(height) if height else None,
+                "screen_width": int(screen_width or 0),
+                "screen_height": int(screen_height or 0),
+                "normalized": False,
+                "label": label_fa or None,
+                "color": color,
+                "duration_ms": None,
+                "request_id": confirm_id,
+                "action_summary": label_fa,
+                "risk_level": risk_level,
+            }
+        self._emit_annotations(
+            "show",
+            [item],
+            screen_width=screen_width or None,
+            screen_height=screen_height or None,
+        )
+        return self._request_confirmation(
+            host_tool,
+            host_args,
+            summary_fa=label_fa,
+            confirm_id=confirm_id,
+            is_dry_run=True,
+        )
+
+    def _gather_screen_context(
+        self,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[str | None, dict[str, Any] | None, int, int]:
+        """Collect UI tree and screenshot from host gracefully; tolerate partial failure."""
+        ui_tree: dict[str, Any] | None = None
+        screenshot_b64: str | None = None
+        sw = 0
+        sh = 0
+
+        if _is_cancelled(cancel_event):
+            raise VisionCancelledError("Cancelled before screen context capture")
+
+        try:
+            tree_res = self._call_host_tool(
+                "inspect_ui_tree",
+                {"max_depth": 6, "max_elements": 150},
+                confirmed=False,
+            )
+            if tree_res.ok and isinstance(tree_res.data, dict):
+                ui_tree = tree_res.data
+                sw = int(ui_tree.get("screen_width") or 0)
+                sh = int(ui_tree.get("screen_height") or 0)
+        except Exception:
+            logger.debug("inspect_ui_tree failed; continuing without UI tree", exc_info=True)
+
+        if _is_cancelled(cancel_event):
+            raise VisionCancelledError("Cancelled before screenshot capture")
+
+        try:
+            cap_res = self._call_host_tool("capture_screen", {}, confirmed=False)
+            if cap_res.ok and isinstance(cap_res.data, dict):
+                raw_b64 = cap_res.data.get("png_base64") or cap_res.data.get("image_base64")
+                if isinstance(raw_b64, str) and raw_b64.strip():
+                    screenshot_b64 = raw_b64
+                if cap_res.data.get("width"):
+                    sw = int(cap_res.data["width"])
+                if cap_res.data.get("height"):
+                    sh = int(cap_res.data["height"])
+        except Exception:
+            logger.debug("capture_screen failed; continuing without screenshot", exc_info=True)
+
+        return screenshot_b64, ui_tree, sw, sh
 
     def _focus_context(self) -> str:
         f = self.memory.focus
@@ -329,8 +632,18 @@ class ManaBrain:
             return self.memory.focus.value
         return None
 
-    def run_tool(self, name: str, args: dict[str, Any] | None = None, *, confirmed: bool = False) -> BrainReply:
-        """Dispatch a tool call by canonical v1.0 name, enforcing confirmation."""
+    def run_tool(
+        self,
+        name: str,
+        args: dict[str, Any] | None = None,
+        *,
+        confirmed: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> BrainReply:
+        """Dispatch a tool call by canonical name, enforcing confirmations and cancellation."""
+        if _is_cancelled(cancel_event):
+            return BrainReply(reply="", intent="cancelled")
+
         tool_args = dict(args or {})
 
         # Enforce confirmation gate for ALL sensitive tools
@@ -353,6 +666,253 @@ class ManaBrain:
                     return BrainReply(reply="فایل را پیدا نکردم.", intent="action")
                 tool_args = {"path": resolved}
             return self._request_confirmation(name, tool_args)
+
+        # v1.1 MCP tool calls (safe-by-default confirmation gate)
+        if self.mcp is not None and self.mcp.is_mcp_tool(name):
+            if not confirmed and self.mcp.requires_confirmation(name):
+                return self._request_confirmation(name, tool_args, summary_fa=f"اجرای ابزار {name}")
+            try:
+                mcp_res = self.mcp.call_tool(name, tool_args, cancel_event=cancel_event)
+            except McpCancelledError:
+                return BrainReply(reply="", intent="cancelled")
+            if _is_cancelled(cancel_event):
+                return BrainReply(reply="", intent="cancelled")
+            if not mcp_res.ok:
+                err_text = str(mcp_res.error or "خطای نامشخص")
+                if "cancelled" in err_text.lower():
+                    return BrainReply(reply="", intent="cancelled")
+                return BrainReply(reply=f"اجرای ابزار ناموفق بود: {err_text}", intent="action")
+            text = mcp_res.content_text.strip()
+            if text:
+                return BrainReply(reply=text[:400], intent="action")
+            return BrainReply(reply="انجام شد.", intent="action")
+
+        # v1.1 high-level screen awareness & visual guide tools
+        if name in ("describe_screen", "guide_on_screen"):
+            if self.vision is None:
+                return BrainReply(reply="قابلیت دیدن صفحه الان فعال نیست.", intent="action")
+            question = str(tool_args.get("question") or "روی صفحه چی نوشته؟").strip()
+            try:
+                screenshot_b64, ui_tree, sw, sh = self._gather_screen_context(
+                    cancel_event=cancel_event
+                )
+                if screenshot_b64 is None and not (ui_tree and ui_tree.get("elements")):
+                    return BrainReply(
+                        reply="الان نتوانستم تصویر یا ساختار صفحه را بگیرم.",
+                        intent="action",
+                    )
+                analysis = self.vision.analyze_screen(
+                    question,
+                    screenshot_b64=screenshot_b64,
+                    ui_tree=ui_tree,
+                    cancel_event=cancel_event,
+                )
+            except VisionCancelledError:
+                return BrainReply(reply="", intent="cancelled")
+            if _is_cancelled(cancel_event):
+                return BrainReply(reply="", intent="cancelled")
+            if analysis.annotations:
+                items = [
+                    _spec_to_annotation_item(spec, screen_width=sw, screen_height=sh)
+                    for spec in analysis.annotations
+                ]
+                self._emit_annotations(
+                    "show",
+                    items,
+                    screen_width=sw or None,
+                    screen_height=sh or None,
+                )
+            reply_text = analysis.spoken_reply_fa.strip() or analysis.summary.strip() or "صفحه بررسی شد."
+            return BrainReply(reply=reply_text, intent="action")
+
+        # v1.1 high-level GUI click planning + dry-run preview & confirmation
+        if name == "gui_click":
+            goal = str(tool_args.get("goal") or "").strip()
+            has_coords = tool_args.get("x") is not None and tool_args.get("y") is not None
+            try:
+                screenshot_b64, ui_tree, sw, sh = (
+                    (None, None, 0, 0)
+                    if has_coords and not goal
+                    else self._gather_screen_context(cancel_event=cancel_event)
+                )
+                if has_coords and not goal:
+                    tx = int(tool_args["x"])
+                    ty = int(tool_args["y"])
+                    btn = str(tool_args.get("button") or "left")
+                    kind = str(tool_args.get("kind") or "single")
+                    plan_action = "double_click" if kind == "double" else ("right_click" if btn == "right" else "click")
+                    plan = GuiActionPlan(
+                        action=plan_action,  # type: ignore[arg-type]
+                        x=tx,
+                        y=ty,
+                        label_fa=f"کلیک روی مختصات ({tx}, {ty})",
+                        risk_level=classify_risk(
+                            action=plan_action,
+                            goal="",
+                            label_fa="",
+                        ),
+                        confidence=1.0,
+                        source="direct",
+                    )
+                else:
+                    if self.vision is None:
+                        return BrainReply(reply="قابلیت کنترل تصویری صفحه فعال نیست.", intent="action")
+                    plan = self.vision.plan_gui_action(
+                        goal or "کلیک روی عنصر خواسته‌شده",
+                        screenshot_b64=screenshot_b64,
+                        ui_tree=ui_tree,
+                        cancel_event=cancel_event,
+                    )
+            except VisionCancelledError:
+                return BrainReply(reply="", intent="cancelled")
+            if _is_cancelled(cancel_event):
+                return BrainReply(reply="", intent="cancelled")
+
+            if plan.action == "done":
+                return BrainReply(reply=plan.label_fa or "انجام شد.", intent="action")
+            if plan.action == "cannot_complete":
+                return BrainReply(
+                    reply=plan.label_fa or "عنصر مورد نظر روی صفحه پیدا نشد.",
+                    intent="action",
+                )
+            if plan.action == "annotate_only":
+                if plan.annotations:
+                    items = [
+                        _spec_to_annotation_item(spec, screen_width=sw, screen_height=sh)
+                        for spec in plan.annotations
+                    ]
+                    self._emit_annotations("show", items, screen_width=sw or None, screen_height=sh or None)
+                return BrainReply(reply=plan.label_fa or "روی صفحه مشخص کردم.", intent="action")
+
+            host_tool = "click_at"
+            host_args: dict[str, Any]
+            if plan.action in ("click", "double_click", "right_click"):
+                btn = "right" if plan.action == "right_click" else str(tool_args.get("button") or "left")
+                ckind = "double" if plan.action == "double_click" else str(tool_args.get("kind") or "single")
+                host_args = {
+                    "x": int(plan.x or 0),
+                    "y": int(plan.y or 0),
+                    "button": btn,
+                    "kind": ckind,
+                }
+            elif plan.action == "scroll":
+                host_tool = "scroll_at"
+                host_args = {
+                    "x": int(plan.x if plan.x is not None else (sw // 2 if sw else 0)),
+                    "y": int(plan.y if plan.y is not None else (sh // 2 if sh else 0)),
+                    "delta_x": int(plan.delta_x or 0),
+                    "delta_y": int(plan.delta_y or 0),
+                }
+            elif plan.action == "key_combo":
+                host_tool = "press_key_combo"
+                host_args = {"keys": list(plan.keys or [])}
+            elif plan.action == "type":
+                host_tool = "type_text"
+                host_args = {"text": str(plan.text or "")}
+            else:
+                return BrainReply(reply=plan.label_fa or "این عمل پشتیبانی نمی‌شود.", intent="action")
+
+            needs_confirm = (
+                not confirmed
+                and (self._dry_run_enabled() or plan.risk_level == "high")
+                and host_tool in ("click_at", "press_key_combo", "scroll_at", "type_text")
+            )
+            if needs_confirm:
+                first_spec = plan.annotations[0] if plan.annotations else None
+                bx = int(plan.bounds["x"]) if isinstance(plan.bounds, dict) and plan.bounds.get("x") is not None else int(plan.x or 0)
+                by = int(plan.bounds["y"]) if isinstance(plan.bounds, dict) and plan.bounds.get("y") is not None else int(plan.y or 0)
+                bw = int(plan.bounds.get("width") or 0) if isinstance(plan.bounds, dict) else 0
+                bh = int(plan.bounds.get("height") or 0) if isinstance(plan.bounds, dict) else 0
+                return self._request_gui_dry_run_confirm(
+                    host_tool,
+                    host_args,
+                    label_fa=plan.label_fa or _confirm_summary(host_tool, host_args),
+                    risk_level=plan.risk_level,
+                    x=bx,
+                    y=by,
+                    width=bw,
+                    height=bh,
+                    screen_width=sw,
+                    screen_height=sh,
+                    spec=first_spec,
+                )
+
+            effective_confirmed = confirmed or (
+                host_tool in ("click_at", "press_key_combo")
+                and not self._dry_run_enabled()
+                and plan.risk_level == "low"
+            )
+            res = self._call_host_tool(host_tool, host_args, confirmed=effective_confirmed)
+            self._update_focus_from_tool(host_tool, host_args, res)
+            return BrainReply(
+                reply=res.message_fa or ("انجام شد." if res.ok else "انجام نشد."),
+                intent="action",
+            )
+
+        # v1.1 GUI scroll helper
+        if name == "gui_scroll":
+            tx = tool_args.get("x")
+            ty = tool_args.get("y")
+            if tx is None or ty is None:
+                try:
+                    cur = self._call_host_tool("get_cursor_position", {}, confirmed=False)
+                    if cur.ok and isinstance(cur.data, dict):
+                        tx = cur.data.get("x", 0) if tx is None else tx
+                        ty = cur.data.get("y", 0) if ty is None else ty
+                except Exception:
+                    pass
+            scroll_args = {
+                "x": int(tx or 0),
+                "y": int(ty or 0),
+                "delta_x": int(tool_args.get("delta_x") or 0),
+                "delta_y": int(tool_args.get("delta_y") or 0),
+            }
+            res = self._call_host_tool("scroll_at", scroll_args, confirmed=confirmed)
+            return BrainReply(
+                reply=res.message_fa or ("انجام شد." if res.ok else "انجام نشد."),
+                intent="action",
+            )
+
+        # v1.1 GUI key combo helper (respects dry-run & high-risk confirmation)
+        if name == "gui_key_combo":
+            raw_keys = tool_args.get("keys") or []
+            keys = [str(k) for k in raw_keys] if isinstance(raw_keys, list) else _parse_key_combo(str(raw_keys))
+            if not keys:
+                return BrainReply(reply="کلید ترکیبی مشخص نیست.", intent="action")
+            risk = classify_risk(action="key_combo", keys=keys)
+            host_args = {"keys": keys}
+            if not confirmed and (self._dry_run_enabled() or risk == "high"):
+                return self._request_gui_dry_run_confirm(
+                    "press_key_combo",
+                    host_args,
+                    label_fa=_confirm_summary("press_key_combo", host_args),
+                    risk_level=risk,
+                )
+            effective_confirmed = confirmed or (not self._dry_run_enabled() and risk == "low")
+            res = self._call_host_tool("press_key_combo", host_args, confirmed=effective_confirmed)
+            return BrainReply(
+                reply=res.message_fa or ("انجام شد." if res.ok else "انجام نشد."),
+                intent="action",
+            )
+
+        # Direct host GUI actions: enforce dry-run & high-risk safety gate when unconfirmed
+        if name in ("click_at", "press_key_combo") and not confirmed:
+            keys = tool_args.get("keys") if name == "press_key_combo" else None
+            risk = classify_risk(
+                action="key_combo" if name == "press_key_combo" else "click",
+                keys=keys if isinstance(keys, list) else None,
+            )
+            if self._dry_run_enabled() or risk == "high":
+                return self._request_gui_dry_run_confirm(
+                    name,
+                    tool_args,
+                    label_fa=_confirm_summary(name, tool_args),
+                    risk_level=risk,
+                    x=int(tool_args.get("x") or 0),
+                    y=int(tool_args.get("y") or 0),
+                )
+            # Low-risk GUI action with dry-run disabled: satisfy Rust dispatcher's fail-closed gate.
+            confirmed = True
 
         # Sidecar-local tools (no host OS call required)
         if name == "set_timer":
@@ -439,7 +999,13 @@ class ManaBrain:
         elif tool == "get_active_window" and res.data and res.data.get("title"):
             self.memory.set_focus("window", str(res.data["title"]))
 
-    def handle_confirm_response(self, confirm_id: str, approved: bool) -> BrainReply:
+    def handle_confirm_response(
+        self,
+        confirm_id: str,
+        approved: bool,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> BrainReply:
         """Handle confirmation decision from UI button click (or voice)."""
         pending = self.memory.pending
         if pending is None:
@@ -447,19 +1013,40 @@ class ManaBrain:
         if confirm_id and pending.confirm_id and confirm_id != pending.confirm_id:
             return BrainReply(reply="این درخواست تایید دیگر معتبر نیست.", intent="confirm")
 
+        had_annotation = self._pending_has_annotation
+        self._pending_has_annotation = False
         self.memory.clear_pending()
+
+        if had_annotation:
+            self._emit_annotations("clear", [])
+
         if not approved:
             reply = "لغو شد."
             self.memory.add_assistant(reply)
             self.memory.note_turn("confirm_no", "confirm")
             return BrainReply(reply=reply, intent="confirm_no")
 
-        result = self.run_tool(pending.tool_name, pending.args, confirmed=True)
+        if _is_cancelled(cancel_event):
+            return BrainReply(reply="", intent="cancelled")
+
+        result = self.run_tool(
+            pending.tool_name,
+            pending.args,
+            confirmed=True,
+            cancel_event=cancel_event,
+        )
+        if result.intent == "cancelled":
+            return result
         self.memory.add_assistant(result.reply)
         self.memory.note_turn("confirm_yes", "confirm")
         return BrainReply(reply=result.reply, intent="confirm_yes")
 
-    def _try_deterministic(self, text: str) -> BrainReply | None:
+    def _try_deterministic(
+        self,
+        text: str,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> BrainReply | None:
         t = _norm_cmd(text)
         words = t.split()
 
@@ -677,6 +1264,55 @@ class ManaBrain:
                         self.memory.set_focus("website", name_label)
                     return BrainReply(reply=res.message_fa or f"چشم، {name_label} باز شد.", intent="action")
 
+        # v1.1 on-demand GUI automation & screen awareness (ONLY after native OS tools above)
+        if any(p in t for p in ("کلید ترکیبی", "ترکیب کلید")):
+            keys = _parse_key_combo(text)
+            if keys:
+                return self.run_tool("gui_key_combo", {"keys": keys}, cancel_event=cancel_event)
+
+        if "اسکرول" in t or "بکش پایین" in t or "بکش بالا" in t:
+            up = "بالا" in t
+            # Platform convention (mana-platform): positive delta_y scrolls DOWN, negative scrolls UP.
+            return self.run_tool(
+                "gui_scroll",
+                {"delta_x": 0, "delta_y": -3 if up else 3},
+                cancel_event=cancel_event,
+            )
+
+        if "اینجا کلیک" in t:
+            try:
+                cur = self._call_host_tool("get_cursor_position", {}, confirmed=False)
+                if cur.ok and isinstance(cur.data, dict):
+                    return self.run_tool(
+                        "gui_click",
+                        {"x": int(cur.data.get("x", 0)), "y": int(cur.data.get("y", 0))},
+                        cancel_event=cancel_event,
+                    )
+            except Exception:
+                pass
+            return self.run_tool("gui_click", {"goal": text}, cancel_event=cancel_event)
+
+        if "کلیک" in t or "بزن روش" in t:
+            return self.run_tool("gui_click", {"goal": text}, cancel_event=cancel_event)
+
+        if is_visual_guide_question(text):
+            return self.run_tool("guide_on_screen", {"question": text}, cancel_event=cancel_event)
+
+        if any(
+            p in t
+            for p in (
+                "روی صفحه",
+                "رو صفحه",
+                "تو صفحه",
+                "صفحه رو ببین",
+                "این ارور",
+                "این خطا",
+                "ارور چیه",
+                "خطا چیه",
+            )
+        ):
+            return self.run_tool("describe_screen", {"question": text}, cancel_event=cancel_event)
+
         return None
 
     def _run_focus_hit(self, it: Intent) -> BrainReply:
@@ -712,7 +1348,14 @@ class ManaBrain:
             logger.exception("LLM chat failed")
             return "الان به مدل گفتگو وصل نشدم. دوباره بگو."
 
-    def _run_tools_llm(self, raw: str) -> BrainReply:
+    def _run_tools_llm(
+        self,
+        raw: str,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> BrainReply:
+        if _is_cancelled(cancel_event):
+            return BrainReply(reply="", intent="cancelled")
         if self.llm is None:
             return BrainReply(reply="این دستور را هنوز بلد نیستم.", intent="action")
         messages = [
@@ -720,10 +1363,12 @@ class ManaBrain:
             *self.memory.history()[-8:],
             {"role": "user", "content": self._expand_pronouns(raw)},
         ]
+        extra_tools = self.mcp.openai_tool_schemas() if self.mcp is not None else None
+        all_tools = merge_tool_schemas(TOOL_SCHEMAS, extra_tools)
         try:
             resp = self.llm.chat(
                 messages,
-                tools=TOOL_SCHEMAS,
+                tools=all_tools,
                 use_chat_model=False,
                 temperature=0.0,
                 max_tokens=96,
@@ -732,11 +1377,23 @@ class ManaBrain:
             logger.exception("LLM tool call failed")
             return BrainReply(reply="الان به مغز وصل نشدم. دوباره بگو.", intent="action")
 
+        if _is_cancelled(cancel_event):
+            return BrainReply(reply="", intent="cancelled")
+
         if resp.tool_calls:
             replies: list[str] = []
             awaiting = False
             for tc in resp.tool_calls:
-                br = self.run_tool(tc.name, tc.arguments, confirmed=False)
+                if _is_cancelled(cancel_event):
+                    return BrainReply(reply="", intent="cancelled")
+                br = self.run_tool(
+                    tc.name,
+                    tc.arguments,
+                    confirmed=False,
+                    cancel_event=cancel_event,
+                )
+                if br.intent == "cancelled":
+                    return br
                 replies.append(br.reply)
                 if br.awaiting_confirm:
                     awaiting = True
@@ -750,10 +1407,20 @@ class ManaBrain:
         if resp.content:
             return BrainReply(reply=resp.content, intent="chat")
 
+        if _is_cancelled(cancel_event):
+            return BrainReply(reply="", intent="cancelled")
+
         return BrainReply(reply=self._chat_reply(raw), intent="chat")
 
-    def process(self, text: str) -> BrainReply:
+    def process(
+        self,
+        text: str,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> BrainReply:
         """Process a single Persian utterance and return a structured BrainReply."""
+        if _is_cancelled(cancel_event):
+            return BrainReply(reply="", intent="cancelled")
         raw = fix_asr((text or "").strip())
         if not raw:
             return BrainReply(reply="", intent="unknown")
@@ -781,11 +1448,19 @@ class ManaBrain:
 
         if it.kind == "confirm_yes" and self.memory.pending:
             self.memory.add_user(raw)
-            return self.handle_confirm_response(self.memory.pending.confirm_id, True)
+            return self.handle_confirm_response(
+                self.memory.pending.confirm_id,
+                True,
+                cancel_event=cancel_event,
+            )
 
         if it.kind == "confirm_no" and self.memory.pending:
             self.memory.add_user(raw)
-            return self.handle_confirm_response(self.memory.pending.confirm_id, False)
+            return self.handle_confirm_response(
+                self.memory.pending.confirm_id,
+                False,
+                cancel_event=cancel_event,
+            )
 
         if it.kind == "confirm_wait" and self.memory.pending:
             reply = f"منتظرم: {self.memory.pending.summary}. بگو بله یا نه."
@@ -801,9 +1476,9 @@ class ManaBrain:
             self.memory.note_turn("focus", "deterministic")
             return br
 
-        # Clear stale confirmation when the user issues a fresh action.
+        # Clear stale confirmation (and any dry-run overlay) when the user issues a fresh action.
         if it.kind == "action" and self.memory.pending:
-            self.memory.clear_pending()
+            self.cancel_pending_confirmation(clear_annotations=True)
 
         self.memory.add_user(raw)
 
@@ -818,13 +1493,17 @@ class ManaBrain:
             self.memory.note_turn("chat", "chat")
             return BrainReply(reply=content, intent="chat")
 
-        fast = self._try_deterministic(raw)
+        fast = self._try_deterministic(raw, cancel_event=cancel_event)
         if fast is not None:
+            if fast.intent == "cancelled":
+                return fast
             self.memory.add_assistant(fast.reply)
             self.memory.note_turn(fast.intent, "deterministic")
             return fast
 
-        br = self._run_tools_llm(raw)
+        br = self._run_tools_llm(raw, cancel_event=cancel_event)
+        if br.intent == "cancelled":
+            return br
         self.memory.add_assistant(br.reply)
         self.memory.note_turn(br.intent, "tools")
         return br

@@ -1,18 +1,35 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  getMcpStatus,
   getSettings,
   getSystemStatus,
+  listMcpTools,
   listMicrophones,
   restartSidecar,
   saveSettings,
   sendTextCommand,
   toggleListening,
 } from "../tauri";
-import type { AppSettings, AudioDevice, SystemStatus } from "../types";
+import type {
+  AppSettings,
+  AudioDevice,
+  McpServerConfig,
+  McpServerStatus,
+  McpToolDescriptor,
+  McpTransport,
+  SystemStatus,
+} from "../types";
 import { ModelManager } from "./ModelManager";
 import { Orb } from "./Orb";
 
-type SettingsTab = "general" | "audio" | "ai" | "models" | "status";
+type SettingsTab =
+  | "general"
+  | "audio"
+  | "ai"
+  | "vision"
+  | "mcp"
+  | "models"
+  | "status";
 
 interface SettingsViewProps {
   onOpenOnboarding: () => void;
@@ -20,11 +37,30 @@ interface SettingsViewProps {
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "general", label: "عمومی" },
-  { id: "audio", label: "صوت و میکروفون" },
+  { id: "audio", label: "صوت و توقف فوری" },
   { id: "ai", label: "هوش مصنوعی" },
+  { id: "vision", label: "بینایی صفحه" },
+  { id: "mcp", label: "سرورهای ابزار (MCP)" },
   { id: "models", label: "مدل‌ها" },
   { id: "status", label: "وضعیت سیستم" },
 ];
+
+function slugifyServerId(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "_")
+    .replace(/_{2,}/g, "_")
+    .replace(/^[_-]+|[_-]+$/g, "");
+  return cleaned || `server_${Date.now().toString(36)}`;
+}
+
+function parseArgsInput(raw: string): string[] {
+  return raw
+    .split(/\s+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
 
 export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
   const [tab, setTab] = useState<SettingsTab>("general");
@@ -33,13 +69,56 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
   const [mics, setMics] = useState<AudioDevice[]>([]);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [noticeKind, setNoticeKind] = useState<"ok" | "error">("ok");
   const [cmdText, setCmdText] = useState("");
   const [cmdReply, setCmdReply] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
 
+  // MCP live state
+  const [mcpStatuses, setMcpStatuses] = useState<Record<string, McpServerStatus>>({});
+  const [mcpTotalTools, setMcpTotalTools] = useState(0);
+  const [mcpTools, setMcpTools] = useState<McpToolDescriptor[]>([]);
+  const [mcpLoading, setMcpLoading] = useState(false);
+  const [mcpError, setMcpError] = useState<string | null>(null);
+  const [expandedServerId, setExpandedServerId] = useState<string | null>(null);
+
+  // Add MCP server form state
+  const [newMcpName, setNewMcpName] = useState("");
+  const [newMcpId, setNewMcpId] = useState("");
+  const [newMcpTransport, setNewMcpTransport] = useState<McpTransport>("stdio");
+  const [newMcpCommand, setNewMcpCommand] = useState("npx");
+  const [newMcpArgs, setNewMcpArgs] = useState("");
+  const [newMcpUrl, setNewMcpUrl] = useState("");
+  const [newMcpRequireConfirm, setNewMcpRequireConfirm] = useState(true);
+  const [newMcpTrusted, setNewMcpTrusted] = useState("");
+
+  const showNotice = useCallback((msg: string, kind: "ok" | "error" = "ok") => {
+    setNoticeKind(kind);
+    setNotice(msg);
+  }, []);
+
   const refreshStatus = useCallback(async () => {
     const st = await getSystemStatus();
     setStatus(st);
+  }, []);
+
+  const refreshMcp = useCallback(async () => {
+    setMcpLoading(true);
+    setMcpError(null);
+    try {
+      const [st, tl] = await Promise.all([getMcpStatus(), listMcpTools()]);
+      const map: Record<string, McpServerStatus> = {};
+      st.servers.forEach((srv) => {
+        map[srv.id] = srv;
+      });
+      setMcpStatuses(map);
+      setMcpTotalTools(st.total_tools);
+      setMcpTools(tl.tools);
+    } catch (err) {
+      setMcpError(String(err));
+    } finally {
+      setMcpLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -52,18 +131,33 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
     );
   }, []);
 
-  async function handleSave() {
-    if (!settings) return;
+  useEffect(() => {
+    if (tab === "mcp") {
+      void refreshMcp();
+    }
+  }, [tab, refreshMcp]);
+
+  async function persistSettings(next: AppSettings, successMessage: string) {
     setSaving(true);
     setNotice(null);
     try {
-      const saved = await saveSettings(settings);
+      const saved = await saveSettings(next);
       setSettings(saved);
-      setNotice("تنظیمات با موفقیت ذخیره شد.");
+      showNotice(successMessage, "ok");
+      return saved;
     } catch (err) {
-      setNotice(`خطا در ذخیره تنظیمات: ${String(err)}`);
+      showNotice(`خطا در ذخیره تنظیمات: ${String(err)}`, "error");
+      return null;
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleSave() {
+    if (!settings) return;
+    const saved = await persistSettings(settings, "تنظیمات با موفقیت ذخیره شد.");
+    if (saved && tab === "mcp") {
+      void refreshMcp();
     }
   }
 
@@ -73,9 +167,9 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
     try {
       const st = await restartSidecar();
       setStatus(st);
-      setNotice("هسته هوش مصنوعی با موفقیت راه‌اندازی مجدد شد.");
+      showNotice("هسته هوش مصنوعی با موفقیت راه‌اندازی مجدد شد.", "ok");
     } catch (err) {
-      setNotice(`خطا در راه‌اندازی مجدد: ${String(err)}`);
+      showNotice(`خطا در راه‌اندازی مجدد: ${String(err)}`, "error");
     } finally {
       setRestarting(false);
     }
@@ -96,6 +190,108 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
       setCmdText("");
     } catch (err) {
       setCmdReply(`خطا: ${String(err)}`);
+    }
+  }
+
+  async function handleAddMcpServer(e: React.FormEvent) {
+    e.preventDefault();
+    if (!settings) return;
+    const displayName = newMcpName.trim();
+    if (!displayName) {
+      showNotice("نام سرور MCP را وارد کنید.", "error");
+      return;
+    }
+
+    const id = slugifyServerId(newMcpId || displayName);
+    if (settings.mcp_servers.some((srv) => srv.id === id)) {
+      showNotice(`سروری با شناسه «${id}» از قبل وجود دارد.`, "error");
+      return;
+    }
+
+    if (newMcpTransport === "stdio" && !newMcpCommand.trim()) {
+      showNotice("برای اتصال stdio وارد کردن دستور (Command) الزامی است.", "error");
+      return;
+    }
+    if (newMcpTransport === "http" && !newMcpUrl.trim()) {
+      showNotice("برای اتصال HTTP وارد کردن آدرس URL الزامی است.", "error");
+      return;
+    }
+
+    const trustedTools = newMcpTrusted
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const newServer: McpServerConfig = {
+      id,
+      name: displayName,
+      transport: newMcpTransport,
+      command: newMcpTransport === "stdio" ? newMcpCommand.trim() : null,
+      args: newMcpTransport === "stdio" ? parseArgsInput(newMcpArgs) : [],
+      env: {},
+      url: newMcpTransport === "http" ? newMcpUrl.trim() : null,
+      headers: {},
+      enabled: true,
+      require_confirmation: newMcpRequireConfirm,
+      trusted_tools: trustedTools,
+      timeout_s: 20,
+    };
+
+    const nextSettings: AppSettings = {
+      ...settings,
+      mcp_servers: [...settings.mcp_servers, newServer],
+    };
+
+    setSettings(nextSettings);
+    const saved = await persistSettings(
+      nextSettings,
+      `سرور MCP «${displayName}» اضافه و اعمال شد.`,
+    );
+    if (saved) {
+      setNewMcpName("");
+      setNewMcpId("");
+      setNewMcpArgs("");
+      setNewMcpUrl("");
+      setNewMcpTrusted("");
+      setNewMcpRequireConfirm(true);
+      void refreshMcp();
+    }
+  }
+
+  async function handleUpdateMcpServer(
+    serverId: string,
+    patch: Partial<McpServerConfig>,
+  ) {
+    if (!settings) return;
+    const nextSettings: AppSettings = {
+      ...settings,
+      mcp_servers: settings.mcp_servers.map((srv) =>
+        srv.id === serverId ? { ...srv, ...patch } : srv,
+      ),
+    };
+    setSettings(nextSettings);
+    const saved = await persistSettings(nextSettings, "وضعیت سرور MCP بروزرسانی شد.");
+    if (saved) {
+      void refreshMcp();
+    }
+  }
+
+  async function handleDeleteMcpServer(serverId: string, serverName: string) {
+    if (!settings) return;
+    const nextSettings: AppSettings = {
+      ...settings,
+      mcp_servers: settings.mcp_servers.filter((srv) => srv.id !== serverId),
+    };
+    setSettings(nextSettings);
+    if (expandedServerId === serverId) {
+      setExpandedServerId(null);
+    }
+    const saved = await persistSettings(
+      nextSettings,
+      `سرور MCP «${serverName}» حذف شد.`,
+    );
+    if (saved) {
+      void refreshMcp();
     }
   }
 
@@ -143,7 +339,11 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
       </nav>
 
       <main className="shell__body glass-card">
-        {notice && <div className="alert alert--ok">{notice}</div>}
+        {notice && (
+          <div className={`alert ${noticeKind === "error" ? "alert--error" : "alert--ok"}`}>
+            {notice}
+          </div>
+        )}
 
         {tab === "general" && (
           <section className="form-section">
@@ -273,6 +473,197 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
                 </select>
               </label>
             </div>
+
+            <div className="divider" />
+            <h3>قطع سریع مکالمه و توقف اضطراری (Barge-in &amp; Kill Switch)</h3>
+
+            <label className="toggle-row">
+              <div>
+                <strong>فعال‌سازی قطع مکالمه صوتی (VAD Barge-in)</strong>
+                <div className="muted small">
+                  اگر هنگام صحبت کردن مانا شروع به صحبت کنید، پاسخ بلافاصله قطع می‌شود و مانا گوش می‌دهد.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.barge_in.enabled}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    barge_in: { ...settings.barge_in, enabled: e.target.checked },
+                  })
+                }
+              />
+            </label>
+
+            <label className="field">
+              <div className="range-row">
+                <span>ضریب آستانه انرژی برای جلوگیری از اکو (Energy Multiplier)</span>
+                <span className="accent small" dir="ltr">
+                  {settings.barge_in.energy_multiplier.toFixed(1)}×
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1.0}
+                max={5.0}
+                step={0.1}
+                value={settings.barge_in.energy_multiplier}
+                disabled={!settings.barge_in.enabled}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    barge_in: {
+                      ...settings.barge_in,
+                      energy_multiplier: Number(e.target.value),
+                    },
+                  })
+                }
+              />
+              <span className="muted small">
+                مقدار کمتر = حساسیت بیشتر به صدای شما؛ مقدار بیشتر = مقاومت بیشتر در برابر صدای بلندگو.
+              </span>
+            </label>
+
+            <div className="field-grid">
+              <label className="field">
+                <div className="range-row">
+                  <span>حداقل احتمال گفتار VAD</span>
+                  <span className="accent small" dir="ltr">
+                    {Math.round(settings.barge_in.min_speech_prob * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={0.95}
+                  step={0.05}
+                  value={settings.barge_in.min_speech_prob}
+                  disabled={!settings.barge_in.enabled}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      barge_in: {
+                        ...settings.barge_in,
+                        min_speech_prob: Number(e.target.value),
+                      },
+                    })
+                  }
+                />
+              </label>
+
+              <label className="field">
+                <span>تعداد فریم متوالی گفتار برای قطع پاسخ</span>
+                <input
+                  type="number"
+                  dir="ltr"
+                  min={1}
+                  max={10}
+                  step={1}
+                  value={settings.barge_in.min_speech_frames}
+                  disabled={!settings.barge_in.enabled}
+                  onChange={(e) => {
+                    const val = Math.min(10, Math.max(1, Number(e.target.value) || 3));
+                    setSettings({
+                      ...settings,
+                      barge_in: {
+                        ...settings.barge_in,
+                        min_speech_frames: val,
+                      },
+                    });
+                  }}
+                />
+              </label>
+            </div>
+
+            <label className="toggle-row">
+              <div>
+                <strong>ضبط خودکار دستور جدید پس از قطع پاسخ</strong>
+                <div className="muted small">
+                  بلافاصله بعد از Barge-in، ادامه صحبت شما به‌عنوان دستور جدید دریافت شود.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.barge_in.auto_capture_utterance}
+                disabled={!settings.barge_in.enabled}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    barge_in: {
+                      ...settings.barge_in,
+                      auto_capture_utterance: e.target.checked,
+                    },
+                  })
+                }
+              />
+            </label>
+
+            <label className="toggle-row">
+              <div>
+                <strong>فعال‌سازی کلید توقف اضطراری (Esc × 2)</strong>
+                <div className="muted small">
+                  دوبار فشردن سریع کلید Escape همه عملیات، صدا و راهنماهای صفحه را متوقف می‌کند.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.kill_switch.enabled}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    kill_switch: {
+                      ...settings.kill_switch,
+                      enabled: e.target.checked,
+                    },
+                  })
+                }
+              />
+            </label>
+
+            <div className="field-grid">
+              <label className="field">
+                <span>بازه زمانی تشخیص دو بار Esc (میلی‌ثانیه)</span>
+                <input
+                  type="number"
+                  dir="ltr"
+                  min={300}
+                  max={2000}
+                  step={50}
+                  value={settings.kill_switch.window_ms}
+                  disabled={!settings.kill_switch.enabled}
+                  onChange={(e) => {
+                    const val = Math.min(2000, Math.max(300, Number(e.target.value) || 800));
+                    setSettings({
+                      ...settings,
+                      kill_switch: {
+                        ...settings.kill_switch,
+                        window_ms: val,
+                      },
+                    });
+                  }}
+                />
+              </label>
+
+              <label className="field">
+                <span>کلید توقف اضطراری</span>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={settings.kill_switch.key}
+                  disabled={!settings.kill_switch.enabled}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      kill_switch: {
+                        ...settings.kill_switch,
+                        key: e.target.value || "Escape",
+                      },
+                    })
+                  }
+                />
+              </label>
+            </div>
           </section>
         )}
 
@@ -373,6 +764,486 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
           </section>
         )}
 
+        {tab === "vision" && (
+          <section className="form-section">
+            <h2>بینایی صفحه (Screen Awareness &amp; Vision)</h2>
+            <p className="muted small">
+              مانا فقط در صورت درخواست شما صفحه را بررسی می‌کند و برای اقدامات گرافیکی
+              به‌طور پیش‌فرض پیش‌نمایش امن (Dry-Run) نمایش می‌دهد.
+            </p>
+
+            <label className="toggle-row">
+              <div>
+                <strong>فعال‌سازی بینایی صفحه و راهنمای تصویری</strong>
+                <div className="muted small">
+                  اجازه خواندن ساختار UI و اسکرین‌شات فقط در زمان درخواست کاربر.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.vision.enabled}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    vision: { ...settings.vision, enabled: e.target.checked },
+                  })
+                }
+              />
+            </label>
+
+            <div className="field-grid">
+              <label className="field">
+                <span>سرویس‌دهنده مدل بینایی (VLM)</span>
+                <select
+                  value={settings.vision.provider}
+                  onChange={(e) => {
+                    const provider = e.target.value as AppSettings["vision"]["provider"];
+                    setSettings({
+                      ...settings,
+                      vision: {
+                        ...settings.vision,
+                        provider,
+                        base_url:
+                          provider === "ollama"
+                            ? "http://127.0.0.1:11434"
+                            : settings.vision.base_url,
+                      },
+                    });
+                  }}
+                >
+                  <option value="ollama">Ollama محلی</option>
+                  <option value="openai_compatible">OpenAI-compatible API</option>
+                </select>
+              </label>
+
+              <label className="field">
+                <span>نام مدل VLM</span>
+                <input
+                  type="text"
+                  dir="ltr"
+                  placeholder="qwen2.5vl:7b"
+                  value={settings.vision.model}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      vision: { ...settings.vision, model: e.target.value },
+                    })
+                  }
+                />
+              </label>
+            </div>
+
+            <div className="field-grid">
+              <label className="field">
+                <span>آدرس سرور بینایی (Base URL)</span>
+                <input
+                  type="url"
+                  dir="ltr"
+                  placeholder="http://127.0.0.1:11434"
+                  value={settings.vision.base_url}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      vision: { ...settings.vision, base_url: e.target.value },
+                    })
+                  }
+                />
+              </label>
+
+              <label className="field">
+                <span>کلید API (اختیاری)</span>
+                <input
+                  type="password"
+                  dir="ltr"
+                  placeholder="اختیاری برای Ollama"
+                  value={settings.vision.api_key ?? ""}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      vision: {
+                        ...settings.vision,
+                        api_key: e.target.value || null,
+                      },
+                    })
+                  }
+                />
+              </label>
+            </div>
+
+            <div className="field-grid">
+              <label className="field">
+                <span>حداکثر عرض تصویر ارسالی (px)</span>
+                <input
+                  type="number"
+                  dir="ltr"
+                  min={640}
+                  max={2560}
+                  step={64}
+                  value={settings.vision.max_image_width}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      vision: {
+                        ...settings.vision,
+                        max_image_width: Math.max(640, Number(e.target.value) || 1280),
+                      },
+                    })
+                  }
+                />
+              </label>
+
+              <label className="field">
+                <span>مهلت پاسخ VLM (ثانیه)</span>
+                <input
+                  type="number"
+                  dir="ltr"
+                  min={5}
+                  max={120}
+                  step={1}
+                  value={settings.vision.timeout_s}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      vision: {
+                        ...settings.vision,
+                        timeout_s: Math.max(5, Number(e.target.value) || 30),
+                      },
+                    })
+                  }
+                />
+              </label>
+            </div>
+
+            <label className="toggle-row">
+              <div>
+                <strong>پیش‌نمایش امن قبل از کلیک (Dry-Run)</strong>
+                <div className="muted small">
+                  نمایش حلقه هدف و کارت تایید/لغو قبل از اجرای کلیک روی صفحه. اقدامات پرخطر همیشه نیاز به تایید دارند.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.vision.dry_run_gui_actions}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    vision: {
+                      ...settings.vision,
+                      dry_run_gui_actions: e.target.checked,
+                    },
+                  })
+                }
+              />
+            </label>
+
+            <label className="toggle-row">
+              <div>
+                <strong>پشتیبان OCR محلی (OCR Fallback)</strong>
+                <div className="muted small">
+                  در صورت آفلاین بودن یا غیرفعال بودن VLM، از درخت UI و OCR برای خواندن متن صفحه استفاده شود.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.vision.ocr_fallback}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    vision: {
+                      ...settings.vision,
+                      ocr_fallback: e.target.checked,
+                    },
+                  })
+                }
+              />
+            </label>
+          </section>
+        )}
+
+        {tab === "mcp" && (
+          <section className="form-section">
+            <div className="section-head">
+              <div>
+                <h2>سرورهای ابزار (MCP Servers)</h2>
+                <p className="muted small">
+                  اتصال ابزارهای خارجی با پروتکل MCP (مجموع ابزارهای فعال: {mcpTotalTools})
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                disabled={mcpLoading}
+                onClick={() => void refreshMcp()}
+              >
+                {mcpLoading ? "در حال بررسی…" : "بروزرسانی وضعیت"}
+              </button>
+            </div>
+
+            {mcpError && <div className="alert alert--error">{mcpError}</div>}
+
+            {settings.mcp_servers.length === 0 ? (
+              <div className="mini-card">
+                <strong>هنوز سرور MCP اضافه نشده است</strong>
+                <span className="muted small">
+                  از فرم پایین برای افزودن سرور با اتصال stdio یا HTTP استفاده کنید.
+                </span>
+              </div>
+            ) : (
+              <div className="mcp-server-list">
+                {settings.mcp_servers.map((srv) => {
+                  const live = mcpStatuses[srv.id];
+                  const isConnected = Boolean(live?.connected);
+                  const serverTools = mcpTools.filter((t) => t.server_id === srv.id);
+                  const isExpanded = expandedServerId === srv.id;
+
+                  return (
+                    <div key={srv.id} className="mcp-server-card">
+                      <div className="mcp-server-card__head">
+                        <div>
+                          <div className="mcp-server-card__title">
+                            <strong>{srv.name}</strong>
+                            <span className="model-card__cat" dir="ltr">
+                              {srv.transport}
+                            </span>
+                            <span className="muted small" dir="ltr">
+                              #{srv.id}
+                            </span>
+                          </div>
+                          <div className="muted small" dir="ltr">
+                            {srv.transport === "stdio"
+                              ? `${srv.command ?? ""} ${srv.args.join(" ")}`.trim()
+                              : srv.url ?? ""}
+                          </div>
+                        </div>
+
+                        <div className="mcp-server-card__badges">
+                          {!srv.enabled ? (
+                            <span className="badge badge--not_downloaded">غیرفعال</span>
+                          ) : live?.error ? (
+                            <span className="badge badge--error">خطا</span>
+                          ) : isConnected ? (
+                            <span className="badge badge--downloaded">
+                              متصل ({live?.tool_count ?? serverTools.length} ابزار)
+                            </span>
+                          ) : (
+                            <span className="badge badge--paused">قطع</span>
+                          )}
+                        </div>
+                      </div>
+
+                      {live?.error && (
+                        <div className="model-card__error" dir="ltr">
+                          {live.error}
+                        </div>
+                      )}
+
+                      <div className="mcp-server-card__controls">
+                        <label className="mcp-inline-toggle">
+                          <input
+                            type="checkbox"
+                            checked={srv.enabled}
+                            onChange={(e) =>
+                              void handleUpdateMcpServer(srv.id, {
+                                enabled: e.target.checked,
+                              })
+                            }
+                          />
+                          <span>فعال</span>
+                        </label>
+
+                        <label className="mcp-inline-toggle">
+                          <input
+                            type="checkbox"
+                            checked={srv.require_confirmation}
+                            onChange={(e) =>
+                              void handleUpdateMcpServer(srv.id, {
+                                require_confirmation: e.target.checked,
+                              })
+                            }
+                          />
+                          <span>نیاز به تایید قبل از اجرا</span>
+                        </label>
+
+                        <div className="mcp-server-card__actions">
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--xs"
+                            onClick={() =>
+                              setExpandedServerId(isExpanded ? null : srv.id)
+                            }
+                          >
+                            {isExpanded
+                              ? "بستن ابزارها"
+                              : `مشاهده ابزارها (${serverTools.length})`}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn--danger btn--xs"
+                            onClick={() =>
+                              void handleDeleteMcpServer(srv.id, srv.name)
+                            }
+                          >
+                            حذف
+                          </button>
+                        </div>
+                      </div>
+
+                      {srv.trusted_tools.length > 0 && (
+                        <div className="muted small">
+                          ابزارهای مجاز بدون تایید:{" "}
+                          <span dir="ltr">{srv.trusted_tools.join(", ")}</span>
+                        </div>
+                      )}
+
+                      {isExpanded && (
+                        <div className="mcp-tool-list">
+                          {serverTools.length === 0 ? (
+                            <div className="muted small">
+                              ابزاری از این سرور گزارش نشده است.
+                            </div>
+                          ) : (
+                            serverTools.map((tool) => (
+                              <div key={tool.namespaced_name} className="mcp-tool-item">
+                                <div className="mcp-tool-item__head">
+                                  <strong dir="ltr">{tool.name}</strong>
+                                  <span
+                                    className={`badge ${tool.requires_confirmation ? "badge--paused" : "badge--downloaded"}`}
+                                  >
+                                    {tool.requires_confirmation ? "نیاز به تایید" : "مجاز"}
+                                  </span>
+                                </div>
+                                {tool.description && (
+                                  <div className="muted small">{tool.description}</div>
+                                )}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="divider" />
+
+            <form
+              className="mcp-add-form"
+              onSubmit={(e) => void handleAddMcpServer(e)}
+            >
+              <h3>افزودن سرور MCP</h3>
+
+              <div className="field-grid">
+                <label className="field">
+                  <span>نام نمایشی</span>
+                  <input
+                    type="text"
+                    placeholder="مثلاً: GitHub"
+                    value={newMcpName}
+                    onChange={(e) => setNewMcpName(e.target.value)}
+                  />
+                </label>
+
+                <label className="field">
+                  <span>شناسه (اختیاری، انگلیسی)</span>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    placeholder="github"
+                    value={newMcpId}
+                    onChange={(e) => setNewMcpId(e.target.value)}
+                  />
+                </label>
+
+                <label className="field">
+                  <span>نوع اتصال (Transport)</span>
+                  <select
+                    value={newMcpTransport}
+                    onChange={(e) =>
+                      setNewMcpTransport(e.target.value as McpTransport)
+                    }
+                  >
+                    <option value="stdio">stdio (اجرای برنامه محلی)</option>
+                    <option value="http">http (سرور HTTP / SSE)</option>
+                  </select>
+                </label>
+              </div>
+
+              {newMcpTransport === "stdio" ? (
+                <div className="field-grid">
+                  <label className="field">
+                    <span>دستور اجرا (Command)</span>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      placeholder="npx"
+                      value={newMcpCommand}
+                      onChange={(e) => setNewMcpCommand(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>آرگومان‌ها (با فاصله)</span>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      placeholder="-y @modelcontextprotocol/server-github"
+                      value={newMcpArgs}
+                      onChange={(e) => setNewMcpArgs(e.target.value)}
+                    />
+                  </label>
+                </div>
+              ) : (
+                <label className="field">
+                  <span>آدرس سرور MCP (URL)</span>
+                  <input
+                    type="url"
+                    dir="ltr"
+                    placeholder="http://127.0.0.1:8080/mcp"
+                    value={newMcpUrl}
+                    onChange={(e) => setNewMcpUrl(e.target.value)}
+                  />
+                </label>
+              )}
+
+              <div className="field-grid">
+                <label className="toggle-row">
+                  <div>
+                    <strong>نیاز به تایید قبل از اجرای ابزارها</strong>
+                    <div className="muted small">پیش‌فرض امن برای سرورهای جدید</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={newMcpRequireConfirm}
+                    onChange={(e) => setNewMcpRequireConfirm(e.target.checked)}
+                  />
+                </label>
+
+                <label className="field">
+                  <span>ابزارهای مجاز بدون تایید (جداشده با کاما)</span>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    placeholder="list_issues, get_status"
+                    value={newMcpTrusted}
+                    onChange={(e) => setNewMcpTrusted(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div>
+                <button
+                  type="submit"
+                  className="btn btn--primary btn--sm"
+                  disabled={saving}
+                >
+                  افزودن سرور MCP
+                </button>
+              </div>
+            </form>
+          </section>
+        )}
+
         {tab === "models" && (
           <section className="form-section">
             <h2>مدل‌های نصب‌شده و قابل دانلود</h2>
@@ -455,12 +1326,27 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
               <span className={`badge ${status.capabilities.has_native_indexer ? "badge--downloaded" : "badge--paused"}`}>
                 جستجوی سریع فایل
               </span>
+              {status.capabilities.screen_capture !== undefined && (
+                <span className={`badge ${status.capabilities.screen_capture ? "badge--downloaded" : "badge--paused"}`}>
+                  تصویربرداری از صفحه
+                </span>
+              )}
+              {status.capabilities.ui_tree_inspection !== undefined && (
+                <span className={`badge ${status.capabilities.ui_tree_inspection ? "badge--downloaded" : "badge--paused"}`}>
+                  خواندن درخت UI
+                </span>
+              )}
+              {status.capabilities.gui_input !== undefined && (
+                <span className={`badge ${status.capabilities.gui_input ? "badge--downloaded" : "badge--paused"}`}>
+                  ورودی گرافیکی (کلیک/کلید)
+                </span>
+              )}
             </div>
           </section>
         )}
       </main>
 
-      {tab !== "models" && tab !== "status" && (
+      {tab !== "models" && tab !== "status" && tab !== "mcp" && (
         <footer className="shell__footer">
           <span className="muted small">تغییرات بلافاصله به هسته هوش مصنوعی ارسال می‌شوند.</span>
           <button

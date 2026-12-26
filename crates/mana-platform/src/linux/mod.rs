@@ -9,14 +9,16 @@ pub mod clipboard;
 pub mod dbus;
 pub mod desktop_apps;
 pub mod display;
+pub mod gui;
 pub mod session;
 
 use crate::error::{PlatformError, PlatformResult};
 use crate::indexer::FileIndexer;
 use crate::jalali::current_datetime_info;
 use crate::types::{
-    AppEntry, BatteryInfo, DateTimeInfo, DisplaySession, FileHit, MediaAction,
-    PlatformCapabilities, PowerAction, UserFolder, WindowAction,
+    AppEntry, BatteryInfo, ClickKind, CursorPosition, DateTimeInfo, DisplaySession, FileHit,
+    MediaAction, MouseButton, PlatformCapabilities, PowerAction, ScreenCapture, UiTree,
+    UserFolder, WindowAction,
 };
 use crate::SystemBackend;
 use chrono::Local;
@@ -66,6 +68,9 @@ impl SystemBackend for LinuxBackend {
             can_type_text: clipboard::can_type_text(self.session),
             can_read_clipboard: clipboard::can_read_clipboard(self.session),
             has_native_indexer: true,
+            screen_capture: gui::can_capture_screen(self.session),
+            ui_tree_inspection: gui::can_inspect_ui_tree(self.session),
+            gui_input: gui::can_gui_input(self.session),
         }
     }
 
@@ -276,6 +281,7 @@ impl SystemBackend for LinuxBackend {
                 ("gnome-screenshot", vec!["-f", out_str]),
                 ("spectacle", vec!["-b", "-n", "-o", out_str]),
                 ("scrot", vec![out_str]),
+                ("import", vec!["-window", "root", out_str]),
                 ("grim", vec![out_str]),
             ],
         };
@@ -296,9 +302,40 @@ impl SystemBackend for LinuxBackend {
         }
 
         Err(PlatformError::MissingDependency(
-            "هیچ ابزار اسکرین‌شاتی (grim / gnome-screenshot / spectacle / scrot) نصب نیست."
+            "هیچ ابزار اسکرین‌شاتی (grim / gnome-screenshot / spectacle / scrot / import) نصب نیست."
                 .to_string(),
         ))
+    }
+
+    fn capture_screen(&self) -> PlatformResult<ScreenCapture> {
+        gui::capture_screen(self.session, || self.take_screenshot())
+    }
+
+    fn inspect_ui_tree(&self, max_depth: usize, max_elements: usize) -> PlatformResult<UiTree> {
+        gui::inspect_ui_tree(self.session, max_depth, max_elements)
+    }
+
+    fn get_cursor_position(&self) -> PlatformResult<CursorPosition> {
+        gui::get_cursor_position(self.session)
+    }
+
+    fn click_at(
+        &self,
+        x: i32,
+        y: i32,
+        button: MouseButton,
+        kind: ClickKind,
+        confirmed: bool,
+    ) -> PlatformResult<()> {
+        gui::click_at(self.session, x, y, button, kind, confirmed)
+    }
+
+    fn scroll_at(&self, x: i32, y: i32, delta_x: i32, delta_y: i32) -> PlatformResult<()> {
+        gui::scroll_at(self.session, x, y, delta_x, delta_y)
+    }
+
+    fn press_key_combo(&self, keys: &[String], confirmed: bool) -> PlatformResult<()> {
+        gui::press_key_combo(self.session, keys, confirmed)
     }
 }
 

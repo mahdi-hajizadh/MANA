@@ -338,7 +338,172 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    # v1.1 on-demand screen awareness, visual guide & GUI automation tools
+    {
+        "type": "function",
+        "function": {
+            "name": "describe_screen",
+            "description": "On-demand only: capture the screen and UI tree to read text, explain errors, or describe what is currently visible.",
+            "parameters": {
+                "type": "object",
+                "properties": {"question": {"type": "string", "description": "User question about the screen"}},
+                "required": ["question"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "guide_on_screen",
+            "description": "On-demand only: locate a UI element or button on screen and highlight it visually on the overlay.",
+            "parameters": {
+                "type": "object",
+                "properties": {"question": {"type": "string", "description": "What element to find and highlight"}},
+                "required": ["question"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gui_click",
+            "description": "On-demand only when no native OS tool covers it: plan and preview/confirm a click on a GUI element described by goal or coordinates.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "goal": {"type": "string", "description": "GUI element or action goal in Persian or English"},
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                    "kind": {"type": "string", "enum": ["single", "double"]},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gui_scroll",
+            "description": "Scroll at a screen position (positive delta_y scrolls down, negative scrolls up).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "delta_x": {"type": "integer"},
+                    "delta_y": {"type": "integer"},
+                },
+                "required": ["delta_y"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gui_key_combo",
+            "description": "Press a keyboard shortcut combo (e.g. ['ctrl', 'c']). High-risk combos or dry-run mode require confirmation.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keys": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["keys"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "capture_screen",
+            "description": "Low-level host tool: capture a PNG screenshot of the primary display.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_ui_tree",
+            "description": "Low-level host tool: inspect the active window accessibility UI element tree.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "max_depth": {"type": "integer"},
+                    "max_elements": {"type": "integer"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "click_at",
+            "description": "Low-level host tool: click at screen coordinates (respects dry-run and high-risk confirmation).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                    "kind": {"type": "string", "enum": ["single", "double"]},
+                },
+                "required": ["x", "y"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scroll_at",
+            "description": "Low-level host tool: scroll at screen coordinates (positive delta_y scrolls down).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "delta_x": {"type": "integer"},
+                    "delta_y": {"type": "integer"},
+                },
+                "required": ["x", "y", "delta_y"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "press_key_combo",
+            "description": "Low-level host tool: press a key combination (respects dry-run and high-risk confirmation).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keys": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["keys"],
+            },
+        },
+    },
 ]
+
+
+def merge_tool_schemas(
+    base_tools: list[dict[str, Any]],
+    extra_tools: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Merge dynamic MCP tool schemas with Mana's built-in tool schemas without duplicates."""
+    merged: list[dict[str, Any]] = list(base_tools)
+    seen: set[str] = set()
+    for schema in base_tools:
+        fn = schema.get("function") if isinstance(schema, dict) else None
+        if isinstance(fn, dict) and fn.get("name"):
+            seen.add(str(fn["name"]))
+    for schema in extra_tools or []:
+        if not isinstance(schema, dict):
+            continue
+        fn = schema.get("function")
+        name = str(fn.get("name") or "") if isinstance(fn, dict) else ""
+        if name and name not in seen:
+            seen.add(name)
+            merged.append(schema)
+    return merged
 
 
 @dataclass

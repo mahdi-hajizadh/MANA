@@ -1,21 +1,33 @@
 use crate::AppState;
+use mana_protocol::InterruptReason;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub const MENU_TOGGLE_LISTEN: &str = "toggle_listen";
+pub const MENU_KILL_SWITCH: &str = "kill_switch";
 pub const MENU_SETTINGS: &str = "open_settings";
 pub const MENU_ONBOARDING: &str = "open_onboarding";
 pub const MENU_QUIT: &str = "quit";
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let toggle = MenuItem::with_id(app, MENU_TOGGLE_LISTEN, "شروع/توقف شنیدن", true, None::<&str>)?;
+    let kill_switch = MenuItem::with_id(
+        app,
+        MENU_KILL_SWITCH,
+        "توقف فوری (Esc×2)",
+        true,
+        None::<&str>,
+    )?;
     let settings = MenuItem::with_id(app, MENU_SETTINGS, "تنظیمات", true, None::<&str>)?;
     let onboarding = MenuItem::with_id(app, MENU_ONBOARDING, "راه‌اندازی اولیه", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, MENU_QUIT, "خروج", true, None::<&str>)?;
 
-    let menu = Menu::with_items(app, &[&toggle, &settings, &onboarding, &sep, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&toggle, &kill_switch, &settings, &onboarding, &sep, &quit],
+    )?;
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
@@ -31,6 +43,16 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     .listening
                     .store(next, std::sync::atomic::Ordering::SeqCst);
                 let _ = app.emit("listening-changed", next);
+            }
+            MENU_KILL_SWITCH => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    let _ = state
+                        .sidecar
+                        .send_interrupt(InterruptReason::EscDoubleTap)
+                        .await;
+                });
             }
             MENU_SETTINGS => {
                 open_main_window(app, "settings");

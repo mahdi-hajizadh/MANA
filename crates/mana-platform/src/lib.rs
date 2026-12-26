@@ -8,6 +8,7 @@ pub mod error;
 pub mod indexer;
 pub mod jalali;
 pub mod mock;
+pub mod perception;
 pub mod types;
 
 #[cfg(target_os = "linux")]
@@ -69,6 +70,46 @@ pub trait SystemBackend: Send + Sync {
     fn open_settings(&self, page: Option<&str>) -> PlatformResult<()>;
     fn empty_recycle_bin(&self, confirmed: bool) -> PlatformResult<()>;
     fn take_screenshot(&self) -> PlatformResult<PathBuf>;
+
+    // Screen perception & GUI automation
+    /// Capture the primary screen as PNG bytes (base64-encoded) with pixel dimensions.
+    fn capture_screen(&self) -> PlatformResult<ScreenCapture>;
+
+    /// Inspect the active window's accessibility tree up to `max_depth` and `max_elements`.
+    ///
+    /// When OS accessibility services are unavailable, returns a graceful fallback [`UiTree`]
+    /// with empty `elements` rather than panicking or hanging.
+    fn inspect_ui_tree(&self, max_depth: usize, max_elements: usize) -> PlatformResult<UiTree>;
+
+    /// Return the current cursor position in screen pixels.
+    fn get_cursor_position(&self) -> PlatformResult<CursorPosition>;
+
+    /// Click at screen coordinates `(x, y)`.
+    ///
+    /// Safety guard: rejects negative coordinates with [`PlatformError::InvalidInput`] and
+    /// strictly requires `confirmed == true` (returning [`PlatformError::ConfirmationRequired`]
+    /// otherwise) so callers cannot bypass user confirmation or dry-run approval.
+    fn click_at(
+        &self,
+        x: i32,
+        y: i32,
+        button: MouseButton,
+        kind: ClickKind,
+        confirmed: bool,
+    ) -> PlatformResult<()>;
+
+    /// Scroll at screen coordinates `(x, y)`.
+    ///
+    /// Convention: positive `delta_y` scrolls **down**, negative `delta_y` scrolls **up**;
+    /// positive `delta_x` scrolls **right**, negative `delta_x` scrolls **left**.
+    fn scroll_at(&self, x: i32, y: i32, delta_x: i32, delta_y: i32) -> PlatformResult<()>;
+
+    /// Press a keyboard shortcut combination (e.g. `["ctrl", "c"]`).
+    ///
+    /// Safety guard: validates non-empty bounded key names and strictly enforces
+    /// `confirmed == true` for dangerous combinations (e.g. `Alt+F4`, `Ctrl+W`, `Ctrl+Q`,
+    /// `Super+L`, `Ctrl+Alt+Delete`, `Ctrl+Alt+Backspace`, `Ctrl+Alt+F1..F12`).
+    fn press_key_combo(&self, keys: &[String], confirmed: bool) -> PlatformResult<()>;
 }
 
 /// Construct the native [`SystemBackend`] for the current host OS.

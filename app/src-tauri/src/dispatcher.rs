@@ -1,5 +1,6 @@
 use mana_platform::{
-    MediaAction, PlatformError, PowerAction, SystemBackend, UserFolder, WindowAction,
+    ClickKind, MediaAction, MouseButton, PlatformError, PowerAction, SystemBackend, UserFolder,
+    WindowAction,
 };
 use mana_protocol::{error_codes, is_sensitive_tool, ToolCallParams, ToolResultPayload};
 use serde_json::{json, Value};
@@ -73,6 +74,80 @@ fn arg_i64(args: &Value, keys: &[&str]) -> Option<i64> {
         }
     }
     None
+}
+
+fn arg_i32(args: &Value, keys: &[&str]) -> Result<Option<i32>, PlatformError> {
+    for k in keys {
+        if let Some(v) = args.get(*k) {
+            let n = if let Some(n) = v.as_i64() {
+                n
+            } else if let Some(f) = v.as_f64() {
+                if !f.is_finite() {
+                    return Err(PlatformError::InvalidInput(format!(
+                        "مقدار عددی نامعتبر برای {k}"
+                    )));
+                }
+                f.round() as i64
+            } else {
+                return Err(PlatformError::InvalidInput(format!(
+                    "فیلد {k} باید عدد باشد"
+                )));
+            };
+            let narrowed = i32::try_from(n).map_err(|_| {
+                PlatformError::InvalidInput(format!("مقدار {k} خارج از محدوده مجاز است"))
+            })?;
+            return Ok(Some(narrowed));
+        }
+    }
+    Ok(None)
+}
+
+fn arg_usize(args: &Value, keys: &[&str]) -> Option<usize> {
+    for k in keys {
+        if let Some(v) = args.get(*k) {
+            if let Some(n) = v.as_u64() {
+                return usize::try_from(n).ok();
+            }
+            if let Some(n) = v.as_i64() {
+                if n >= 0 {
+                    return usize::try_from(n).ok();
+                }
+            }
+        }
+    }
+    None
+}
+
+fn arg_string_vec(args: &Value, key: &str) -> Result<Vec<String>, PlatformError> {
+    let arr = args
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| PlatformError::InvalidInput(format!("آرایه {key} لازم است")))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item
+            .as_str()
+            .ok_or_else(|| PlatformError::InvalidInput(format!("همه عناصر {key} باید رشته باشند")))?;
+        out.push(s.to_string());
+    }
+    Ok(out)
+}
+
+fn parse_mouse_button(name: &str) -> Option<MouseButton> {
+    match name.trim().to_lowercase().as_str() {
+        "left" | "چپ" => Some(MouseButton::Left),
+        "right" | "راست" => Some(MouseButton::Right),
+        "middle" | "وسط" => Some(MouseButton::Middle),
+        _ => None,
+    }
+}
+
+fn parse_click_kind(name: &str) -> Option<ClickKind> {
+    match name.trim().to_lowercase().as_str() {
+        "single" | "تک" | "تکی" => Some(ClickKind::Single),
+        "double" | "دبل" | "دوبار" => Some(ClickKind::Double),
+        _ => None,
+    }
 }
 
 fn arg_str<'a>(args: &'a Value, keys: &[&str]) -> Option<&'a str> {
@@ -367,6 +442,101 @@ fn execute_inner(
             Ok((format!("فایل حذف شد: {path}"), Some(json!({ "path": path }))))
         }
 
+        // v1.1 Screen perception & GUI automation
+        "capture_screen" => {
+            let capture = backend.capture_screen()?;
+            let msg = format!(
+                "تصویر صفحه گرفته شد ({}×{}).",
+                capture.width, capture.height
+            );
+            Ok((msg, serde_json::to_value(capture).ok()))
+        }
+        "inspect_ui_tree" => {
+            let max_depth = arg_usize(args, &["max_depth"]).unwrap_or(6).clamp(1, 20);
+            let max_elements = arg_usize(args, &["max_elements"])
+                .unwrap_or(150)
+                .clamp(1, 500);
+            let tree = backend.inspect_ui_tree(max_depth, max_elements)?;
+            let msg = format!("{} عنصر رابط کاربری بررسی شد.", tree.elements.len());
+            Ok((msg, serde_json::to_value(tree).ok()))
+        }
+        "get_cursor_position" => {
+            let pos = backend.get_cursor_position()?;
+            Ok((
+                format!("موقعیت نشانگر: ({}, {})", pos.x, pos.y),
+                serde_json::to_value(pos).ok(),
+            ))
+        }
+        "click_at" => {
+            if !confirmed {
+                return Err(PlatformError::ConfirmationRequired(
+                    "تایید کاربر برای کلیک روی صفحه (click_at) الزامی است.".to_string(),
+                ));
+            }
+            let x = arg_i32(args, &["x"])?
+                .ok_or_else(|| PlatformError::InvalidInput("مقدار x لازم است".into()))?;
+            let y = arg_i32(args, &["y"])?
+                .ok_or_else(|| PlatformError::InvalidInput("مقدار y لازم است".into()))?;
+            let button = match arg_str(args, &["button"]) {
+                Some(raw) => parse_mouse_button(raw).ok_or_else(|| {
+                    PlatformError::InvalidInput(format!("دکمه ماوس نامعتبر: {raw}"))
+                })?,
+                None => MouseButton::Left,
+            };
+            let kind = match arg_str(args, &["kind"]) {
+                Some(raw) => parse_click_kind(raw).ok_or_else(|| {
+                    PlatformError::InvalidInput(format!("نوع کلیک نامعتبر: {raw}"))
+                })?,
+                None => ClickKind::Single,
+            };
+            backend.click_at(x, y, button, kind, confirmed)?;
+            Ok((
+                format!("کلیک در مختصات ({x}, {y}) انجام شد."),
+                Some(json!({
+                    "x": x,
+                    "y": y,
+                    "button": button,
+                    "kind": kind,
+                    "confirmed": confirmed
+                })),
+            ))
+        }
+        "scroll_at" => {
+            let x = arg_i32(args, &["x"])?
+                .ok_or_else(|| PlatformError::InvalidInput("مقدار x لازم است".into()))?;
+            let y = arg_i32(args, &["y"])?
+                .ok_or_else(|| PlatformError::InvalidInput("مقدار y لازم است".into()))?;
+            let delta_x = arg_i32(args, &["delta_x"])?.unwrap_or(0);
+            let delta_y = arg_i32(args, &["delta_y"])?.unwrap_or(0);
+            backend.scroll_at(x, y, delta_x, delta_y)?;
+            Ok((
+                format!("اسکرول در ({x}, {y}) انجام شد."),
+                Some(json!({
+                    "x": x,
+                    "y": y,
+                    "delta_x": delta_x,
+                    "delta_y": delta_y
+                })),
+            ))
+        }
+        "press_key_combo" => {
+            let requires_confirmation = args
+                .get("requires_confirmation")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if requires_confirmation && !confirmed {
+                return Err(PlatformError::ConfirmationRequired(
+                    "تایید کاربر برای ارسال این ترکیب کلید الزامی است.".to_string(),
+                ));
+            }
+            let keys = arg_string_vec(args, "keys")?;
+            backend.press_key_combo(&keys, confirmed)?;
+            Ok((
+                format!("ترکیب کلید {} ارسال شد.", keys.join("+")),
+                Some(json!({ "keys": keys, "confirmed": confirmed })),
+            ))
+        }
+
         unknown => Err(PlatformError::Unsupported(format!(
             "ابزار ناشناخته: {unknown}"
         ))),
@@ -472,5 +642,172 @@ mod tests {
         let unknown = dispatch_tool(&backend, &call("nonexistent_tool", json!({}), false));
         assert!(!unknown.ok);
         assert_eq!(unknown.error_code, Some(error_codes::UNSUPPORTED_PLATFORM));
+    }
+
+    #[test]
+    fn gui_perception_tools_capture_tree_cursor_and_scroll() {
+        let backend = MockBackend::new();
+
+        let cap = dispatch_tool(&backend, &call("capture_screen", json!({}), false));
+        assert!(cap.ok, "capture_screen failed: {}", cap.message_fa);
+        let cap_data = cap.data.unwrap();
+        assert!(cap_data["width"].as_u64().unwrap() > 0);
+        assert!(cap_data["height"].as_u64().unwrap() > 0);
+        assert_eq!(cap_data["mime_type"], "image/png");
+        assert!(!cap_data["png_base64"].as_str().unwrap().is_empty());
+
+        let tree = dispatch_tool(
+            &backend,
+            &call("inspect_ui_tree", json!({ "max_depth": 4, "max_elements": 1 }), false),
+        );
+        assert!(tree.ok, "inspect_ui_tree failed: {}", tree.message_fa);
+        let tree_data = tree.data.unwrap();
+        assert_eq!(tree_data["elements"].as_array().unwrap().len(), 1);
+        assert_eq!(tree_data["truncated"], true);
+        assert!(tree_data["screen_width"].as_u64().unwrap() > 0);
+
+        let pos = dispatch_tool(&backend, &call("get_cursor_position", json!({}), false));
+        assert!(pos.ok, "get_cursor_position failed: {}", pos.message_fa);
+        let pos_data = pos.data.unwrap();
+        assert!(pos_data["x"].is_i64());
+        assert!(pos_data["y"].is_i64());
+
+        let scroll = dispatch_tool(
+            &backend,
+            &call(
+                "scroll_at",
+                json!({ "x": 120, "y": 240, "delta_x": 0, "delta_y": -3 }),
+                false,
+            ),
+        );
+        assert!(scroll.ok, "scroll_at failed: {}", scroll.message_fa);
+        assert_eq!(backend.recorded_scrolls(), vec![(120, 240, 0, -3)]);
+
+        let bad_scroll = dispatch_tool(
+            &backend,
+            &call("scroll_at", json!({ "x": -1, "y": 10 }), false),
+        );
+        assert!(!bad_scroll.ok);
+        assert_eq!(bad_scroll.error_code, Some(error_codes::INVALID_PARAMS));
+    }
+
+    #[test]
+    fn click_at_enforces_confirmation_and_validates_args() {
+        let backend = MockBackend::new();
+
+        // Unconfirmed click MUST be blocked even on valid coordinates.
+        let blocked = dispatch_tool(
+            &backend,
+            &call("click_at", json!({ "x": 300, "y": 400 }), false),
+        );
+        assert!(!blocked.ok);
+        assert_eq!(
+            blocked.error_code,
+            Some(error_codes::CONFIRMATION_REQUIRED)
+        );
+        assert!(backend.recorded_clicks().is_empty());
+
+        // Confirmed click executes with mapped button & kind.
+        let ok = dispatch_tool(
+            &backend,
+            &call(
+                "click_at",
+                json!({ "x": 300, "y": 400, "button": "right", "kind": "double" }),
+                true,
+            ),
+        );
+        assert!(ok.ok, "confirmed click_at failed: {}", ok.message_fa);
+        assert_eq!(
+            backend.recorded_clicks(),
+            vec![(300, 400, MouseButton::Right, ClickKind::Double)]
+        );
+
+        // Invalid button / negative coordinates return INVALID_PARAMS.
+        let bad_btn = dispatch_tool(
+            &backend,
+            &call(
+                "click_at",
+                json!({ "x": 10, "y": 10, "button": "invalid" }),
+                true,
+            ),
+        );
+        assert!(!bad_btn.ok);
+        assert_eq!(bad_btn.error_code, Some(error_codes::INVALID_PARAMS));
+
+        let neg = dispatch_tool(
+            &backend,
+            &call("click_at", json!({ "x": -5, "y": 10 }), true),
+        );
+        assert!(!neg.ok);
+        assert_eq!(neg.error_code, Some(error_codes::INVALID_PARAMS));
+    }
+
+    #[test]
+    fn press_key_combo_safety_guards() {
+        let backend = MockBackend::new();
+
+        // Safe combo without confirmation works.
+        let safe = dispatch_tool(
+            &backend,
+            &call("press_key_combo", json!({ "keys": ["Ctrl", "C"] }), false),
+        );
+        assert!(safe.ok, "safe key combo failed: {}", safe.message_fa);
+
+        // Explicit requires_confirmation blocks even a safe combo.
+        let gated = dispatch_tool(
+            &backend,
+            &call(
+                "press_key_combo",
+                json!({ "keys": ["Ctrl", "C"], "requires_confirmation": true }),
+                false,
+            ),
+        );
+        assert!(!gated.ok);
+        assert_eq!(gated.error_code, Some(error_codes::CONFIRMATION_REQUIRED));
+
+        // Dangerous combo blocked without confirmation.
+        let danger = dispatch_tool(
+            &backend,
+            &call("press_key_combo", json!({ "keys": ["Alt", "F4"] }), false),
+        );
+        assert!(!danger.ok);
+        assert_eq!(
+            danger.error_code,
+            Some(error_codes::CONFIRMATION_REQUIRED)
+        );
+
+        // Dangerous combo allowed when confirmed.
+        let danger_ok = dispatch_tool(
+            &backend,
+            &call("press_key_combo", json!({ "keys": ["Alt", "F4"] }), true),
+        );
+        assert!(
+            danger_ok.ok,
+            "confirmed dangerous combo failed: {}",
+            danger_ok.message_fa
+        );
+
+        // Missing or invalid keys array rejected cleanly.
+        let bad_keys = dispatch_tool(&backend, &call("press_key_combo", json!({}), true));
+        assert!(!bad_keys.ok);
+        assert_eq!(bad_keys.error_code, Some(error_codes::INVALID_PARAMS));
+
+        assert_eq!(backend.recorded_key_combos().len(), 2);
+    }
+
+    #[test]
+    fn platform_error_mapping_preserves_wayland_unsupported_code() {
+        assert_eq!(
+            map_platform_error(&PlatformError::Unsupported("Wayland".into())),
+            error_codes::UNSUPPORTED_PLATFORM
+        );
+        assert_eq!(
+            map_platform_error(&PlatformError::ConfirmationRequired("confirm".into())),
+            error_codes::CONFIRMATION_REQUIRED
+        );
+        assert_eq!(
+            map_platform_error(&PlatformError::InvalidInput("bad".into())),
+            error_codes::INVALID_PARAMS
+        );
     }
 }

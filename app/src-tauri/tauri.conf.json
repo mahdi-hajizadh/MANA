@@ -37,6 +37,23 @@
         "focus": false,
         "visible": false,
         "shadow": false
+      },
+      {
+        "label": "visual-guide",
+        "title": "Mana Visual Guide",
+        "url": "index.html#visual-guide",
+        "width": 1920,
+        "height": 1080,
+        "x": 0,
+        "y": 0,
+        "resizable": false,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": false,
+        "shadow": false
       }
     ],
     "security": {

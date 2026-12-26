@@ -18,11 +18,17 @@ from mana_sidecar.protocol import (  # noqa: E402
     ERR_INVALID_PARAMS,
     ERR_INVALID_REQUEST,
     ERR_PARSE_ERROR,
+    GUI_TOOLS,
+    INTERRUPT_REASONS,
+    MCP_TRANSPORTS,
     METHOD_CANCEL,
     METHOD_CONFIG_UPDATE,
     METHOD_CONFIRM_REQUEST,
     METHOD_CONFIRM_RESPONSE,
     METHOD_HEALTH,
+    METHOD_INTERRUPT,
+    METHOD_LIST_MCP_TOOLS,
+    METHOD_MCP_STATUS,
     METHOD_OVERLAY_STATE,
     METHOD_SHUTDOWN,
     METHOD_SPEAK,
@@ -30,12 +36,24 @@ from mana_sidecar.protocol import (  # noqa: E402
     METHOD_TOOL_RESULT,
     METHOD_TRANSCRIPT,
     METHOD_UTTERANCE_AUDIO,
+    METHOD_VISUAL_ANNOTATION,
     METHOD_WAKE_DETECTED,
     OVERLAY_STATES,
     PROTOCOL_VERSION,
     SENSITIVE_TOOLS,
+    STANDARD_TOOLS,
+    VISUAL_ANNOTATION_KINDS,
+    VISUAL_ANNOTATION_OPS,
+    InterruptParams,
+    InterruptResult,
+    McpServerConfigPayload,
+    McpServerStatus,
+    McpToolDescriptor,
     ProtocolError,
     ToolResult,
+    VisionConfigPayload,
+    VisualAnnotationItem,
+    VisualAnnotationParams,
     decode_message,
     encode_message,
     is_notification,
@@ -62,7 +80,7 @@ def _validate_def(schema: dict, def_name: str, instance: dict) -> None:
 
 def test_canonical_constants() -> None:
     assert PROTOCOL_VERSION == "1.0"
-    assert len(ALL_METHODS) == 13
+    assert len(ALL_METHODS) == 17
     assert ALL_METHODS == {
         METHOD_HEALTH,
         METHOD_CONFIG_UPDATE,
@@ -77,7 +95,24 @@ def test_canonical_constants() -> None:
         METHOD_SPEAK,
         METHOD_CANCEL,
         METHOD_SHUTDOWN,
+        METHOD_VISUAL_ANNOTATION,
+        METHOD_INTERRUPT,
+        METHOD_MCP_STATUS,
+        METHOD_LIST_MCP_TOOLS,
     }
+    assert {
+        "capture_screen",
+        "inspect_ui_tree",
+        "get_cursor_position",
+        "click_at",
+        "scroll_at",
+        "press_key_combo",
+    } == GUI_TOOLS
+    assert GUI_TOOLS.issubset(STANDARD_TOOLS)
+    assert VISUAL_ANNOTATION_OPS == {"show", "append", "clear"}
+    assert VISUAL_ANNOTATION_KINDS == {"box", "arrow", "label", "cursor_target", "dry_run_click"}
+    assert INTERRUPT_REASONS == {"barge_in", "kill_switch", "user_cancel", "esc_double_tap"}
+    assert MCP_TRANSPORTS == {"stdio", "http"}
     assert {
         "close_app",
         "print_file",
@@ -238,3 +273,103 @@ def test_matches_committed_rust_json_schema() -> None:
     _validate_def(schema, "CancelParams", {"reason": "user_cancel"})
     _validate_def(schema, "ShutdownParams", {"timeout_ms": 3000})
     _validate_def(schema, "ShutdownResult", {"bye": True})
+
+    # v1.1 schema parity
+    vision_cfg = VisionConfigPayload().to_dict()
+    _validate_def(schema, "VisionConfig", vision_cfg)
+
+    mcp_cfg = McpServerConfigPayload(
+        id="github",
+        name="GitHub",
+        transport="stdio",
+        command="npx",
+        args=["-y", "@modelcontextprotocol/server-github"],
+        env={"GITHUB_TOKEN": "tok"},
+        trusted_tools=["list_issues"],
+    ).to_dict()
+    _validate_def(schema, "McpServerConfig", mcp_cfg)
+    _validate_def(schema, "ConfigUpdateParams", {
+        "language": "fa",
+        "stt_model": "small",
+        "stt_device": "auto",
+        "tts_provider": "piper",
+        "piper_model_path": None,
+        "llm_provider": "ollama",
+        "llm_model": "qwen3:8b",
+        "chat_model": "partai/dorna-llama3:8b-instruct-q4_0",
+        "llm_base_url": "http://127.0.0.1:11434",
+        "openai_api_key": None,
+        "wake_word": "hey_mana",
+        "vision": vision_cfg,
+        "mcp_servers": [mcp_cfg],
+    })
+
+    ann = VisualAnnotationParams(
+        op="show",
+        annotations=[
+            VisualAnnotationItem(
+                id="dry-1",
+                kind="dry_run_click",
+                x=640.0,
+                y=360.0,
+                width=120.0,
+                height=44.0,
+                screen_width=1920,
+                screen_height=1080,
+                normalized=False,
+                label="ارسال",
+                color="#f59e0b",
+                duration_ms=None,
+                request_id="cfm-dry-1",
+                action_summary="کلیک روی دکمه ارسال",
+                risk_level="high",
+            )
+        ],
+        screen_width=1920,
+        screen_height=1080,
+    ).to_dict()
+    _validate_def(schema, "VisualAnnotationParams", ann)
+
+    _validate_def(
+        schema,
+        "InterruptParams",
+        InterruptParams(reason="esc_double_tap", next_overlay_state="idle").to_dict(),
+    )
+    _validate_def(
+        schema,
+        "InterruptResult",
+        InterruptResult(
+            interrupted=True,
+            reason="esc_double_tap",
+            cancelled_utterances=1,
+            cancelled_actions=1,
+            cleared_annotations=True,
+            overlay_state="idle",
+        ).to_dict(),
+    )
+
+    _validate_def(schema, "McpStatusParams", {})
+    status_item = McpServerStatus(
+        id="github",
+        name="GitHub",
+        transport="stdio",
+        enabled=True,
+        connected=True,
+        tool_count=2,
+        error=None,
+    ).to_dict()
+    _validate_def(schema, "McpServerStatus", status_item)
+    _validate_def(schema, "McpStatusResult", {"servers": [status_item], "total_tools": 2})
+
+    _validate_def(schema, "ListMcpToolsParams", {"server_id": "github"})
+    tool_item = McpToolDescriptor(
+        namespaced_name="mcp__github__list_issues",
+        server_id="github",
+        name="list_issues",
+        description="List issues",
+        requires_confirmation=False,
+        read_only_hint=True,
+        input_schema={"type": "object", "properties": {}},
+    ).to_dict()
+    _validate_def(schema, "McpToolDescriptor", tool_item)
+    _validate_def(schema, "ListMcpToolsResult", {"tools": [tool_item]})

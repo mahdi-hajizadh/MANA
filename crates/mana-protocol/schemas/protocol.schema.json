@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "ProtocolSchemaBundle",
-  "description": "Root bundle exposing every Mana v1.0 envelope and canonical payload type in a single JSON Schema document (`schemas/protocol.schema.json`).",
+  "description": "Root bundle exposing every Mana envelope and canonical payload type (v1.0 + v1.1) in a single JSON Schema document (`schemas/protocol.schema.json`).",
   "type": "object",
   "required": [
     "cancel_params",
@@ -13,6 +13,17 @@
     "hardware_info",
     "health_params",
     "health_result",
+    "interrupt_params",
+    "interrupt_reason",
+    "interrupt_result",
+    "list_mcp_tools_params",
+    "list_mcp_tools_result",
+    "mcp_server_config",
+    "mcp_server_status",
+    "mcp_status_params",
+    "mcp_status_result",
+    "mcp_tool_descriptor",
+    "mcp_transport",
     "message",
     "notification",
     "overlay_state",
@@ -29,6 +40,11 @@
     "transcript_params",
     "utterance_audio_params",
     "utterance_audio_result",
+    "vision_config",
+    "visual_annotation_item",
+    "visual_annotation_kind",
+    "visual_annotation_op",
+    "visual_annotation_params",
     "wake_detected_params"
   ],
   "properties": {
@@ -58,6 +74,39 @@
     },
     "health_result": {
       "$ref": "#/definitions/HealthResult"
+    },
+    "interrupt_params": {
+      "$ref": "#/definitions/InterruptParams"
+    },
+    "interrupt_reason": {
+      "$ref": "#/definitions/InterruptReason"
+    },
+    "interrupt_result": {
+      "$ref": "#/definitions/InterruptResult"
+    },
+    "list_mcp_tools_params": {
+      "$ref": "#/definitions/ListMcpToolsParams"
+    },
+    "list_mcp_tools_result": {
+      "$ref": "#/definitions/ListMcpToolsResult"
+    },
+    "mcp_server_config": {
+      "$ref": "#/definitions/McpServerConfig"
+    },
+    "mcp_server_status": {
+      "$ref": "#/definitions/McpServerStatus"
+    },
+    "mcp_status_params": {
+      "$ref": "#/definitions/McpStatusParams"
+    },
+    "mcp_status_result": {
+      "$ref": "#/definitions/McpStatusResult"
+    },
+    "mcp_tool_descriptor": {
+      "$ref": "#/definitions/McpToolDescriptor"
+    },
+    "mcp_transport": {
+      "$ref": "#/definitions/McpTransport"
     },
     "message": {
       "$ref": "#/definitions/RpcMessage"
@@ -107,6 +156,21 @@
     "utterance_audio_result": {
       "$ref": "#/definitions/UtteranceAudioResult"
     },
+    "vision_config": {
+      "$ref": "#/definitions/VisionConfig"
+    },
+    "visual_annotation_item": {
+      "$ref": "#/definitions/VisualAnnotationItem"
+    },
+    "visual_annotation_kind": {
+      "$ref": "#/definitions/VisualAnnotationKind"
+    },
+    "visual_annotation_op": {
+      "$ref": "#/definitions/VisualAnnotationOp"
+    },
+    "visual_annotation_params": {
+      "$ref": "#/definitions/VisualAnnotationParams"
+    },
     "wake_detected_params": {
       "$ref": "#/definitions/WakeDetectedParams"
     }
@@ -154,6 +218,16 @@
         "llm_provider": {
           "type": "string"
         },
+        "mcp_servers": {
+          "description": "Optional v1.1 MCP server definitions pushed live from Settings.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/McpServerConfig"
+          }
+        },
         "openai_api_key": {
           "default": null,
           "type": [
@@ -176,6 +250,17 @@
         },
         "tts_provider": {
           "type": "string"
+        },
+        "vision": {
+          "description": "Optional v1.1 hybrid Vision / VLM configuration pushed live from Settings.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/VisionConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "wake_word": {
           "type": "string"
@@ -305,6 +390,88 @@
         }
       }
     },
+    "InterruptParams": {
+      "description": "Request or notification cancelling TTS, active LLM/GUI actions, and annotations immediately.",
+      "type": "object",
+      "required": [
+        "reason"
+      ],
+      "properties": {
+        "cancel_actions": {
+          "default": true,
+          "type": "boolean"
+        },
+        "cancel_tts": {
+          "default": true,
+          "type": "boolean"
+        },
+        "clear_annotations": {
+          "default": true,
+          "type": "boolean"
+        },
+        "next_overlay_state": {
+          "description": "Optional target overlay state hint (`listening` for barge-in, `idle` for kill switch).",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OverlayState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "$ref": "#/definitions/InterruptReason"
+        }
+      }
+    },
+    "InterruptReason": {
+      "description": "Trigger reason for an instant override / interrupt command.",
+      "type": "string",
+      "enum": [
+        "barge_in",
+        "kill_switch",
+        "user_cancel",
+        "esc_double_tap"
+      ]
+    },
+    "InterruptResult": {
+      "description": "Acknowledgement returned when `interrupt` is sent as a JSON-RPC request.",
+      "type": "object",
+      "required": [
+        "interrupted",
+        "overlay_state",
+        "reason"
+      ],
+      "properties": {
+        "cancelled_actions": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "cancelled_utterances": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "cleared_annotations": {
+          "default": false,
+          "type": "boolean"
+        },
+        "interrupted": {
+          "type": "boolean"
+        },
+        "overlay_state": {
+          "$ref": "#/definitions/OverlayState"
+        },
+        "reason": {
+          "$ref": "#/definitions/InterruptReason"
+        }
+      }
+    },
     "JsonRpcError": {
       "description": "JSON-RPC 2.0 error object returned inside a [`JsonRpcResponse`].",
       "type": "object",
@@ -403,6 +570,224 @@
         },
         "result": true
       }
+    },
+    "ListMcpToolsParams": {
+      "description": "Parameters for `list_mcp_tools` request.",
+      "type": "object",
+      "properties": {
+        "server_id": {
+          "description": "Optional filter returning tools only from the specified server ID.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ListMcpToolsResult": {
+      "description": "Result of `list_mcp_tools` request.",
+      "type": "object",
+      "required": [
+        "tools"
+      ],
+      "properties": {
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/McpToolDescriptor"
+          }
+        }
+      }
+    },
+    "McpServerConfig": {
+      "description": "Definition of a single external Model Context Protocol (MCP) server.",
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "transport"
+      ],
+      "properties": {
+        "args": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "command": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "env": {
+          "default": {},
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "headers": {
+          "default": {},
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "require_confirmation": {
+          "default": true,
+          "type": "boolean"
+        },
+        "timeout_s": {
+          "default": 20.0,
+          "type": "number",
+          "format": "double"
+        },
+        "transport": {
+          "$ref": "#/definitions/McpTransport"
+        },
+        "trusted_tools": {
+          "description": "Tool names (unprefixed) explicitly allowed to run without confirmation.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "url": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "McpServerStatus": {
+      "description": "Runtime connection status of one configured MCP server.",
+      "type": "object",
+      "required": [
+        "connected",
+        "enabled",
+        "id",
+        "name",
+        "tool_count",
+        "transport"
+      ],
+      "properties": {
+        "connected": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "error": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "tool_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "transport": {
+          "$ref": "#/definitions/McpTransport"
+        }
+      }
+    },
+    "McpStatusParams": {
+      "description": "Parameters for `mcp_status` request (empty object `{}`).",
+      "type": "object"
+    },
+    "McpStatusResult": {
+      "description": "Result of `mcp_status` summarizing all configured MCP servers.",
+      "type": "object",
+      "required": [
+        "servers",
+        "total_tools"
+      ],
+      "properties": {
+        "servers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/McpServerStatus"
+          }
+        },
+        "total_tools": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
+    "McpToolDescriptor": {
+      "description": "Metadata describing a single discovered MCP tool.",
+      "type": "object",
+      "required": [
+        "description",
+        "name",
+        "namespaced_name",
+        "requires_confirmation",
+        "server_id"
+      ],
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "input_schema": {
+          "default": {}
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespaced_name": {
+          "description": "Unambiguous namespaced tool name (`mcp__<server_id>__<tool_name>`).",
+          "type": "string"
+        },
+        "read_only_hint": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "requires_confirmation": {
+          "type": "boolean"
+        },
+        "server_id": {
+          "type": "string"
+        }
+      }
+    },
+    "McpTransport": {
+      "description": "Transport protocol used to connect to an external MCP server.",
+      "type": "string",
+      "enum": [
+        "stdio",
+        "http"
+      ]
     },
     "OverlayState": {
       "description": "Visual state of the liquid-glass RTL overlay UI.",
@@ -690,6 +1075,249 @@
         },
         "utterance_id": {
           "type": "string"
+        }
+      }
+    },
+    "VisionConfig": {
+      "description": "Configuration for Mana v1.1 hybrid screen awareness (VLM + OCR fallback).",
+      "type": "object",
+      "properties": {
+        "api_key": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "default": "http://127.0.0.1:11434",
+          "type": "string"
+        },
+        "dry_run_gui_actions": {
+          "description": "When `true`, emit a `dry_run_click` overlay and await confirmation before clicking.",
+          "default": true,
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "max_image_width": {
+          "default": 1280,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "model": {
+          "default": "qwen2.5vl:7b",
+          "type": "string"
+        },
+        "ocr_fallback": {
+          "default": true,
+          "type": "boolean"
+        },
+        "provider": {
+          "description": "`\"ollama\"` (default) or `\"openai_compatible\"` (sidecar also accepts `\"openai_compat\"`).",
+          "default": "ollama",
+          "type": "string"
+        },
+        "timeout_s": {
+          "default": 30.0,
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
+    "VisualAnnotationItem": {
+      "description": "Single annotation or interactive dry-run click preview item.",
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "x",
+        "y"
+      ],
+      "properties": {
+        "action_summary": {
+          "description": "Human-readable Persian summary shown on dry-run confirmation card.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "color": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duration_ms": {
+          "description": "Optional auto-clear timeout in milliseconds.",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "height": {
+          "default": null,
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/VisualAnnotationKind"
+        },
+        "label": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "normalized": {
+          "description": "If `true`, coordinates are normalized in `0.0..=1.0`; otherwise pixels relative to screen dimensions.",
+          "default": false,
+          "type": "boolean"
+        },
+        "request_id": {
+          "description": "Unified confirmation ID for `dry_run_click` (returned as `confirm_response.confirm_id`).",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "risk_level": {
+          "description": "Optional risk classification (`\"low\"` or `\"high\"`).",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "screen_height": {
+          "description": "Reference screen height in pixels (defaults to parent `VisualAnnotationParams.screen_height` if 0).",
+          "default": 0,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "screen_width": {
+          "description": "Reference screen width in pixels (defaults to parent `VisualAnnotationParams.screen_width` if 0).",
+          "default": 0,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "width": {
+          "default": null,
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "x": {
+          "type": "number",
+          "format": "double"
+        },
+        "y": {
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
+    "VisualAnnotationKind": {
+      "description": "Visual primitive rendered on the transparent screen overlay.",
+      "type": "string",
+      "enum": [
+        "box",
+        "arrow",
+        "label",
+        "cursor_target",
+        "dry_run_click"
+      ]
+    },
+    "VisualAnnotationOp": {
+      "description": "Operation to apply to the Visual Guide & Dry-Run Overlay window.",
+      "oneOf": [
+        {
+          "description": "Replace all currently displayed annotations with `annotations`.",
+          "type": "string",
+          "enum": [
+            "show"
+          ]
+        },
+        {
+          "description": "Append `annotations` to the currently displayed set.",
+          "type": "string",
+          "enum": [
+            "append"
+          ]
+        },
+        {
+          "description": "Remove all annotations, or only `clear_ids` when supplied.",
+          "type": "string",
+          "enum": [
+            "clear"
+          ]
+        }
+      ]
+    },
+    "VisualAnnotationParams": {
+      "description": "Notification sent from the sidecar to update the Visual Guide / Dry-Run Overlay.",
+      "type": "object",
+      "required": [
+        "op"
+      ],
+      "properties": {
+        "annotations": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/VisualAnnotationItem"
+          }
+        },
+        "clear_ids": {
+          "default": null,
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "op": {
+          "$ref": "#/definitions/VisualAnnotationOp"
+        },
+        "screen_height": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "screen_width": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
         }
       }
     },

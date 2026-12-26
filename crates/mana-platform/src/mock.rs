@@ -1,12 +1,28 @@
 use crate::error::{PlatformError, PlatformResult};
 use crate::jalali::current_datetime_info;
+use crate::perception::{
+    check_click_safety, check_key_combo_safety, encode_base64, truncate_ui_elements,
+    validate_coordinates,
+};
 use crate::types::{
-    AppEntry, BatteryInfo, DateTimeInfo, DisplaySession, FileHit, MediaAction,
-    PlatformCapabilities, PowerAction, UserFolder, WindowAction,
+    AppEntry, BatteryInfo, ClickKind, CursorPosition, DateTimeInfo, DisplaySession, FileHit,
+    MediaAction, MouseButton, PlatformCapabilities, PowerAction, ScreenCapture, UiBounds,
+    UiElement, UiTree, UserFolder, WindowAction,
 };
 use crate::SystemBackend;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+/// Minimal valid 1×1 transparent RGBA PNG used by [`MockBackend::new`].
+const MOCK_PNG_1X1: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, // signature
+    0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D', b'R', // IHDR
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, // 1x1
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, // 8-bit RGBA + CRC
+    0x00, 0x00, 0x00, 0x0a, b'I', b'D', b'A', b'T', // IDAT
+    0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4,
+    0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82, // IEND
+];
 
 /// Deterministic in-memory [`SystemBackend`] for automated unit and E2E tests.
 #[derive(Debug)]
@@ -14,7 +30,7 @@ pub struct MockBackend {
     pub state: Mutex<MockState>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MockState {
     pub volume: u8,
     pub muted: bool,
@@ -25,6 +41,12 @@ pub struct MockState {
     pub apps: Vec<AppEntry>,
     pub files: Vec<FileHit>,
     pub actions_log: Vec<String>,
+    pub screen_capture: ScreenCapture,
+    pub ui_tree: UiTree,
+    pub cursor_position: CursorPosition,
+    pub recorded_clicks: Vec<(i32, i32, MouseButton, ClickKind)>,
+    pub recorded_scrolls: Vec<(i32, i32, i32, i32)>,
+    pub recorded_key_combos: Vec<Vec<String>>,
 }
 
 impl Default for MockBackend {
@@ -57,12 +79,74 @@ impl MockBackend {
                 ],
                 files: vec![],
                 actions_log: vec![],
+                screen_capture: ScreenCapture {
+                    width: 1,
+                    height: 1,
+                    mime_type: "image/png".to_string(),
+                    png_base64: encode_base64(MOCK_PNG_1X1),
+                    saved_path: Some(PathBuf::from("/mock/Pictures/Mana/screenshot.png")),
+                },
+                ui_tree: UiTree {
+                    app_name: "MockApp".to_string(),
+                    window_title: "Mana Test Window".to_string(),
+                    screen_width: 1920,
+                    screen_height: 1080,
+                    elements: vec![
+                        UiElement {
+                            id: "el_0".to_string(),
+                            role: "push button".to_string(),
+                            name: "OK".to_string(),
+                            value: None,
+                            bounds: Some(UiBounds {
+                                x: 100,
+                                y: 200,
+                                width: 80,
+                                height: 32,
+                            }),
+                            enabled: true,
+                            focused: false,
+                            children_count: 0,
+                        },
+                        UiElement {
+                            id: "el_1".to_string(),
+                            role: "text".to_string(),
+                            name: "Search".to_string(),
+                            value: Some("mana".to_string()),
+                            bounds: Some(UiBounds {
+                                x: 200,
+                                y: 200,
+                                width: 240,
+                                height: 32,
+                            }),
+                            enabled: true,
+                            focused: true,
+                            children_count: 0,
+                        },
+                    ],
+                    truncated: false,
+                },
+                cursor_position: CursorPosition { x: 0, y: 0 },
+                recorded_clicks: vec![],
+                recorded_scrolls: vec![],
+                recorded_key_combos: vec![],
             }),
         }
     }
 
     pub fn recorded_actions(&self) -> Vec<String> {
         self.state.lock().unwrap().actions_log.clone()
+    }
+
+    pub fn recorded_clicks(&self) -> Vec<(i32, i32, MouseButton, ClickKind)> {
+        self.state.lock().unwrap().recorded_clicks.clone()
+    }
+
+    pub fn recorded_scrolls(&self) -> Vec<(i32, i32, i32, i32)> {
+        self.state.lock().unwrap().recorded_scrolls.clone()
+    }
+
+    pub fn recorded_key_combos(&self) -> Vec<Vec<String>> {
+        self.state.lock().unwrap().recorded_key_combos.clone()
     }
 }
 
@@ -77,6 +161,9 @@ impl SystemBackend for MockBackend {
             can_type_text: true,
             can_read_clipboard: true,
             has_native_indexer: true,
+            screen_capture: true,
+            ui_tree_inspection: true,
+            gui_input: true,
         }
     }
 
@@ -322,5 +409,66 @@ impl SystemBackend for MockBackend {
             .actions_log
             .push("take_screenshot".to_string());
         Ok(p)
+    }
+
+    fn capture_screen(&self) -> PlatformResult<ScreenCapture> {
+        let mut st = self.state.lock().unwrap();
+        st.actions_log.push("capture_screen".to_string());
+        Ok(st.screen_capture.clone())
+    }
+
+    fn inspect_ui_tree(&self, max_depth: usize, max_elements: usize) -> PlatformResult<UiTree> {
+        let mut st = self.state.lock().unwrap();
+        st.actions_log
+            .push(format!("inspect_ui_tree:{max_depth}:{max_elements}"));
+        let (elements, hit_cap) = truncate_ui_elements(st.ui_tree.elements.clone(), max_elements);
+        Ok(UiTree {
+            app_name: st.ui_tree.app_name.clone(),
+            window_title: st.ui_tree.window_title.clone(),
+            screen_width: st.ui_tree.screen_width,
+            screen_height: st.ui_tree.screen_height,
+            elements,
+            truncated: st.ui_tree.truncated || hit_cap,
+        })
+    }
+
+    fn get_cursor_position(&self) -> PlatformResult<CursorPosition> {
+        Ok(self.state.lock().unwrap().cursor_position)
+    }
+
+    fn click_at(
+        &self,
+        x: i32,
+        y: i32,
+        button: MouseButton,
+        kind: ClickKind,
+        confirmed: bool,
+    ) -> PlatformResult<()> {
+        check_click_safety(x, y, confirmed)?;
+        let mut st = self.state.lock().unwrap();
+        st.cursor_position = CursorPosition { x, y };
+        st.recorded_clicks.push((x, y, button, kind));
+        st.actions_log
+            .push(format!("click_at:{x}:{y}:{button:?}:{kind:?}"));
+        Ok(())
+    }
+
+    fn scroll_at(&self, x: i32, y: i32, delta_x: i32, delta_y: i32) -> PlatformResult<()> {
+        validate_coordinates(x, y)?;
+        let mut st = self.state.lock().unwrap();
+        st.cursor_position = CursorPosition { x, y };
+        st.recorded_scrolls.push((x, y, delta_x, delta_y));
+        st.actions_log
+            .push(format!("scroll_at:{x}:{y}:{delta_x}:{delta_y}"));
+        Ok(())
+    }
+
+    fn press_key_combo(&self, keys: &[String], confirmed: bool) -> PlatformResult<()> {
+        check_key_combo_safety(keys, confirmed)?;
+        let mut st = self.state.lock().unwrap();
+        st.recorded_key_combos.push(keys.to_vec());
+        st.actions_log
+            .push(format!("press_key_combo:{}", keys.join("+")));
+        Ok(())
     }
 }

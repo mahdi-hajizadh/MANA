@@ -112,6 +112,8 @@ async fn rust_python_e2e_sidecar_protocol_and_safety() {
         llm_base_url: "http://127.0.0.1:11434/v1".to_string(),
         openai_api_key: None,
         wake_word: "hey_mana".to_string(),
+        vision: None,
+        mcp_servers: None,
     };
     let cfg_req = JsonRpcRequest::typed("req-cfg", methods::CONFIG_UPDATE, &cfg).unwrap();
     client.send(&cfg_req).await;

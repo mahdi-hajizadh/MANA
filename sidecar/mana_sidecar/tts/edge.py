@@ -5,8 +5,15 @@ from __future__ import annotations
 import asyncio
 import os
 import tempfile
+import threading
 
-from .base import SynthResult, TtsProvider, cleanup_temp_file, normalize_for_speech
+from .base import (
+    SynthResult,
+    TtsCancelledError,
+    TtsProvider,
+    cleanup_temp_file,
+    normalize_for_speech,
+)
 
 
 class EdgeTtsProvider(TtsProvider):
@@ -34,7 +41,12 @@ class EdgeTtsProvider(TtsProvider):
         except ImportError:
             return False
 
-    async def _run_synth(self, text: str, output_mp3: str) -> None:
+    async def _run_synth(
+        self,
+        text: str,
+        output_mp3: str,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
         import edge_tts  # type: ignore[import-not-found]
 
         communicator = edge_tts.Communicate(
@@ -43,9 +55,29 @@ class EdgeTtsProvider(TtsProvider):
             rate=self.rate,
             pitch=self.pitch,
         )
-        await communicator.save(output_mp3)
+        if cancel_event is None:
+            await communicator.save(output_mp3)
+            return
+        task = asyncio.create_task(communicator.save(output_mp3))
+        while not task.done():
+            if cancel_event.is_set():
+                task.cancel()
+                try:
+                    await task
+                except BaseException:
+                    pass
+                raise TtsCancelledError("Edge TTS cancelled")
+            await asyncio.sleep(0.05)
+        await task
 
-    def synthesize(self, text: str) -> SynthResult:
+    def synthesize(
+        self,
+        text: str,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> SynthResult:
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsCancelledError("Edge TTS cancelled")
         spoken = normalize_for_speech(text)
         if not spoken:
             return SynthResult(provider=self.name, text="")
@@ -55,7 +87,9 @@ class EdgeTtsProvider(TtsProvider):
         fd, mp3_path = tempfile.mkstemp(prefix="mana_edge_", suffix=".mp3")
         os.close(fd)
         try:
-            asyncio.run(self._run_synth(spoken, mp3_path))
+            asyncio.run(self._run_synth(spoken, mp3_path, cancel_event=cancel_event))
+            if cancel_event is not None and cancel_event.is_set():
+                raise TtsCancelledError("Edge TTS cancelled")
             return SynthResult(
                 provider=self.name,
                 text=spoken,

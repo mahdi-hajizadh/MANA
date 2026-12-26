@@ -6,9 +6,10 @@ pub mod sidecar;
 pub mod tray;
 
 use downloader::{default_catalog, ModelDownloader};
+use mana_audio::KillSwitchDetector;
 use mana_platform::SystemBackend;
 use settings::AppSettings;
-use sidecar::SidecarSupervisor;
+use sidecar::{SidecarSupervisor, VISUAL_GUIDE_WINDOW};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tauri::Manager;
@@ -20,6 +21,7 @@ pub struct AppState {
     pub downloader: ModelDownloader,
     pub settings: Arc<Mutex<AppSettings>>,
     pub listening: Arc<AtomicBool>,
+    pub kill_switch: Arc<std::sync::Mutex<KillSwitchDetector>>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -49,6 +51,9 @@ pub fn run() {
             let downloader = ModelDownloader::new(settings::models_dir(), default_catalog());
             let settings_arc = Arc::new(Mutex::new(initial_settings.clone()));
             let listening = Arc::new(AtomicBool::new(false));
+            let kill_switch = Arc::new(std::sync::Mutex::new(KillSwitchDetector::new(
+                initial_settings.kill_switch.clone(),
+            )));
 
             app.manage(AppState {
                 backend,
@@ -56,7 +61,13 @@ pub fn run() {
                 downloader,
                 settings: settings_arc,
                 listening,
+                kill_switch,
             });
+
+            // Keep the visual-guide overlay click-through until a dry_run_click card arrives.
+            if let Some(guide) = app.get_webview_window(VISUAL_GUIDE_WINDOW) {
+                let _ = guide.set_ignore_cursor_events(true);
+            }
 
             tray::setup_tray(app.handle())?;
 
@@ -97,6 +108,11 @@ pub fn run() {
             commands::pause_download,
             commands::restart_sidecar,
             commands::test_wake_word,
+            commands::clear_visual_annotations,
+            commands::trigger_interrupt,
+            commands::record_kill_switch_key,
+            commands::get_mcp_status,
+            commands::list_mcp_tools,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Mana Tauri application");

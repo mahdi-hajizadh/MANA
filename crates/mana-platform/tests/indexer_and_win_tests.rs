@@ -329,6 +329,18 @@ fn windows_helpers_aliases_settings_urls_battery_and_bmp() {
     assert_eq!(i32::from_le_bytes(bmp[18..22].try_into().unwrap()), 2);
     assert_eq!(i32::from_le_bytes(bmp[22..26].try_into().unwrap()), 3);
     assert!(win_helpers::build_bmp_bytes(2, 3, &[0u8; 4]).is_err());
+
+    // Windows Virtual-Key mapping
+    assert_eq!(win_helpers::map_windows_vk("ctrl"), Some(0x11));
+    assert_eq!(win_helpers::map_windows_vk("alt"), Some(0x12));
+    assert_eq!(win_helpers::map_windows_vk("shift"), Some(0x10));
+    assert_eq!(win_helpers::map_windows_vk("super"), Some(0x5B));
+    assert_eq!(win_helpers::map_windows_vk("enter"), Some(0x0D));
+    assert_eq!(win_helpers::map_windows_vk("esc"), Some(0x1B));
+    assert_eq!(win_helpers::map_windows_vk("f4"), Some(0x73));
+    assert_eq!(win_helpers::map_windows_vk("a"), Some(u16::from(b'A')));
+    assert_eq!(win_helpers::map_windows_vk("9"), Some(u16::from(b'9')));
+    assert_eq!(win_helpers::map_windows_vk("unknown_key"), None);
 }
 
 #[test]

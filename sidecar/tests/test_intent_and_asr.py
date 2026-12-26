@@ -56,3 +56,23 @@ def test_yes_no_and_ordinals() -> None:
     assert ordinal_index("اولی") == 1
     assert ordinal_index("سومی") == 3
     assert ordinal_index("۵") == 5
+
+
+def test_v1_1_screen_and_gui_intents_route_to_action() -> None:
+    for utterance in (
+        "روی صفحه چی نوشته؟",
+        "این ارور چیه؟",
+        "صفحه رو ببین",
+        "دکمه تنظیمات کجاست؟",
+        "روی دکمه ارسال کلیک کن",
+        "اینجا کلیک کن",
+        "اسکرول کن پایین",
+        "کلید ترکیبی Ctrl+C بزن",
+    ):
+        assert classify(utterance).kind == "action", f"Expected action for: {utterance}"
+
+    # Native commands & chat stay unaffected
+    assert classify("سلام چطوری").kind == "chat"
+    assert classify("قابلیت هات رو بگو").kind == "capability"
+    assert classify("اسکرین‌شات بگیر").kind == "action"
+    assert classify("کروم رو ببند").kind == "action"

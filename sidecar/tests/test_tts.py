@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -16,6 +18,7 @@ if str(SIDECAR_DIR) not in sys.path:
 from mana_sidecar.tts import (  # noqa: E402
     NullTtsProvider,
     PiperTtsProvider,
+    TtsCancelledError,
     create_tts_provider,
     normalize_for_speech,
     numbers_to_persian_words,
@@ -115,3 +118,34 @@ def test_registry_defaults_to_piper_and_falls_back_safely() -> None:
     # Unknown provider also falls back cleanly.
     assert isinstance(create_tts_provider(provider="unknown_engine"), NullTtsProvider)
     assert isinstance(create_tts_provider(provider="mock"), NullTtsProvider)
+
+
+def test_tts_cooperative_cancellation_and_piper_abort(tmp_path: Path) -> None:
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(TtsCancelledError):
+        NullTtsProvider().synthesize("سلام", cancel_event=cancel)
+
+    # Real subprocess abort test for PiperTtsProvider
+    model = tmp_path / "voice.onnx"
+    model.write_bytes(b"onnx")
+    fake_bin = tmp_path / "piper"
+    fake_bin.write_text("#!/bin/sh\nsleep 10\n", encoding="utf-8")
+    os.chmod(fake_bin, 0o755)
+
+    provider = PiperTtsProvider(model_path=str(model), piper_bin=str(fake_bin))
+    ev = threading.Event()
+
+    def _trigger_cancel() -> None:
+        time.sleep(0.1)
+        ev.set()
+        provider.cancel()
+
+    t = threading.Thread(target=_trigger_cancel, daemon=True)
+    t.start()
+    started = time.monotonic()
+    with pytest.raises(TtsCancelledError):
+        provider.synthesize("سلام دنیا", cancel_event=ev)
+    elapsed = time.monotonic() - started
+    t.join(timeout=2.0)
+    assert elapsed < 3.0
