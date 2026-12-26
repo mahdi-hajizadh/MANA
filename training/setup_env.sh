@@ -16,19 +16,23 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 
 echo "=== Setting up Mana QLoRA training venv (Python 3.12) in ${VENV_DIR} ==="
-uv venv --python 3.12 "${VENV_DIR}"
+uv venv --clear --python 3.12 "${VENV_DIR}"
 
 echo "=== Installing PyTorch (CUDA 12.x) + QLoRA stack ==="
-uv pip install --python "${VENV_DIR}/bin/python" --upgrade \
-  torch torchvision \
+uv pip install --python "${VENV_DIR}/bin/python" \
+  "torch==2.6.0" "torchvision==0.21.0" \
   --index-url https://download.pytorch.org/whl/cu124
 
-uv pip install --python "${VENV_DIR}/bin/python" --upgrade \
+# Keep pinned CUDA 12.4 torch intact (do NOT --upgrade torch to PyPI cu13 wheels!)
+uv pip install --python "${VENV_DIR}/bin/python" \
+  --index-strategy unsafe-best-match \
+  --extra-index-url https://download.pytorch.org/whl/cu124 \
+  "torch==2.6.0+cu124" \
   "transformers>=4.48,<5.0" \
   "peft>=0.14" \
   "trl>=0.13,<0.16" \
   "bitsandbytes>=0.45" \
-  "datasets>=3.0" \
+  "datasets>=3.0,<5.0" \
   "accelerate>=1.2" \
   "sentencepiece" \
   "protobuf" \
