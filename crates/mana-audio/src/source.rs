@@ -101,6 +101,7 @@ pub fn open_default_capture_source(
 
     #[cfg(not(unix))]
     {
+        let _ = device_name;
         #[cfg(feature = "cpal-capture")]
         if let Some(cpal_err) = cpal_err {
             return Err(cpal_err);
