@@ -6,6 +6,7 @@
 
 pub mod error;
 pub mod indexer;
+pub mod input_guard;
 pub mod jalali;
 pub mod mock;
 pub mod perception;
@@ -17,6 +18,7 @@ pub mod linux;
 pub mod windows;
 
 pub use error::{PlatformError, PlatformResult};
+pub use input_guard::*;
 pub use mock::MockBackend;
 pub use types::*;
 

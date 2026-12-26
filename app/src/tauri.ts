@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSettings,
   AudioDevice,
+  AudioRuntimeStatus,
+  InputGuardStatus,
   InterruptReason,
   InterruptResult,
   ListMcpToolsResult,
@@ -35,6 +37,10 @@ export const DEFAULT_VISION_CONFIG: VisionConfig = {
   max_image_width: 1280,
   dry_run_gui_actions: true,
   ocr_fallback: true,
+  max_gui_steps: 8,
+  step_delay_ms: 450,
+  mouse_override_enabled: true,
+  mouse_override_threshold_px: 45,
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -98,6 +104,28 @@ function normalizeSettings(raw?: Partial<AppSettings> | null): AppSettings {
     vision: {
       ...DEFAULT_VISION_CONFIG,
       ...(safe.vision ?? {}),
+      max_gui_steps:
+        typeof safe.vision?.max_gui_steps === "number" &&
+        Number.isFinite(safe.vision.max_gui_steps)
+          ? Math.min(20, Math.max(1, Math.round(safe.vision.max_gui_steps)))
+          : DEFAULT_VISION_CONFIG.max_gui_steps,
+      step_delay_ms:
+        typeof safe.vision?.step_delay_ms === "number" &&
+        Number.isFinite(safe.vision.step_delay_ms)
+          ? Math.min(3000, Math.max(0, Math.round(safe.vision.step_delay_ms)))
+          : DEFAULT_VISION_CONFIG.step_delay_ms,
+      mouse_override_enabled:
+        typeof safe.vision?.mouse_override_enabled === "boolean"
+          ? safe.vision.mouse_override_enabled
+          : DEFAULT_VISION_CONFIG.mouse_override_enabled,
+      mouse_override_threshold_px:
+        typeof safe.vision?.mouse_override_threshold_px === "number" &&
+        Number.isFinite(safe.vision.mouse_override_threshold_px)
+          ? Math.min(
+              200,
+              Math.max(15, Math.round(safe.vision.mouse_override_threshold_px)),
+            )
+          : DEFAULT_VISION_CONFIG.mouse_override_threshold_px,
     },
     barge_in: {
       enabled:
@@ -221,7 +249,7 @@ const PREVIEW_MODELS: ModelInfo[] = [
 ];
 
 const PREVIEW_STATUS: SystemStatus = {
-  app_version: "1.1.0",
+  app_version: "1.2.0",
   listening: false,
   models_dir: "~/.local/share/mana/models",
   hardware: {
@@ -248,7 +276,7 @@ const PREVIEW_STATUS: SystemStatus = {
   sidecar: {
     running: false,
     status: "preview",
-    sidecar_version: "1.1.0",
+    sidecar_version: "1.2.0",
     protocol_version: "1.0",
     last_error: null,
     restart_count: 0,
@@ -258,6 +286,29 @@ const PREVIEW_STATUS: SystemStatus = {
       llm: "ollama",
     },
   },
+};
+
+const PREVIEW_AUDIO_RUNTIME_STATUS: AudioRuntimeStatus = {
+  running: true,
+  listening: false,
+  backend: "pipewire",
+  device_name: "میکروفون پیش‌فرض سیستم (پیش‌نمایش)",
+  activity: "Idle",
+  barge_in_enabled: true,
+  last_rms: 0.08,
+  last_error: null,
+};
+
+const PREVIEW_INPUT_GUARD_STATUS: InputGuardStatus = {
+  escape_capability: {
+    kind: "window_fallback_only",
+    reason:
+      "در نشست Wayland شنود سراسری کلید Esc بدون دسترسی روت محدود است؛ میان‌بر درون‌پنجره فعال است.",
+  },
+  escape_monitor_running: false,
+  mouse_override_enabled: true,
+  mouse_override_active: false,
+  mouse_override_threshold_px: 45,
 };
 
 export async function safeListen<T>(
@@ -443,4 +494,25 @@ export async function listMcpTools(
   return invoke<ListMcpToolsResult>("list_mcp_tools", {
     serverId: serverId ?? null,
   });
+}
+
+// ---------- Mana v1.2 Runtime Status Commands ----------
+
+export async function getAudioRuntimeStatus(): Promise<AudioRuntimeStatus> {
+  if (!isTauriRuntime()) {
+    return { ...PREVIEW_AUDIO_RUNTIME_STATUS };
+  }
+  return invoke<AudioRuntimeStatus>("get_audio_runtime_status");
+}
+
+export async function getInputGuardStatus(): Promise<InputGuardStatus> {
+  if (!isTauriRuntime()) {
+    const cfg = await getSettings();
+    return {
+      ...PREVIEW_INPUT_GUARD_STATUS,
+      mouse_override_enabled: cfg.vision.mouse_override_enabled,
+      mouse_override_threshold_px: cfg.vision.mouse_override_threshold_px,
+    };
+  }
+  return invoke<InputGuardStatus>("get_input_guard_status");
 }

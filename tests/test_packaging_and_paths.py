@@ -284,7 +284,7 @@ class TestPackagingStaticChecks:
         assert "jobs" in parsed and isinstance(parsed["jobs"], dict)
 
     def test_version_and_license_files(self):
-        assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.0.0"
+        assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.2.0"
         license_path = ROOT / "LICENSE"
         assert license_path.is_file()
         assert "MIT" in license_path.read_text(encoding="utf-8")

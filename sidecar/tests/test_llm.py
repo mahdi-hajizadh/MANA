@@ -172,3 +172,15 @@ def test_v1_1_tool_schemas_and_merge_deduplication() -> None:
     assert merged_names.count("open_app") == 1
     assert "mcp__demo__ping" in merged_names
     assert len(merged) == len(TOOL_SCHEMAS) + 1
+
+
+def test_v1_2_run_gui_workflow_tool_schema() -> None:
+    by_name = {s["function"]["name"]: s["function"] for s in TOOL_SCHEMAS}
+    assert "run_gui_workflow" in by_name
+    fn = by_name["run_gui_workflow"]
+    params = fn["parameters"]
+    assert params["required"] == ["goal"]
+    assert "goal" in params["properties"]
+    assert "max_steps" in params["properties"]
+    assert params["properties"]["max_steps"]["minimum"] == 1
+    assert params["properties"]["max_steps"]["maximum"] == 20

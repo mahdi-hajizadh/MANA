@@ -76,3 +76,15 @@ def test_v1_1_screen_and_gui_intents_route_to_action() -> None:
     assert classify("قابلیت هات رو بگو").kind == "capability"
     assert classify("اسکرین‌شات بگیر").kind == "action"
     assert classify("کروم رو ببند").kind == "action"
+
+
+def test_v1_2_multi_step_gui_workflow_intents() -> None:
+    for utterance in (
+        "برو تو تنظیمات و وای‌فای رو خاموش کن",
+        "تنظیمات شبکه رو باز کن و وای‌فای رو خاموش کن",
+        "مراحل ثبت سفارش رو انجام بده",
+        "خودت این کار رو انجام بده",
+        "روی تنظیمات کلیک کن و بعد روی شبکه کلیک کن",
+        "گام به گام فرم را پر کن",
+    ):
+        assert classify(utterance).kind == "action", f"Expected action for: {utterance}"

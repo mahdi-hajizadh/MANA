@@ -20,7 +20,10 @@ pub const INTERRUPT: &str = "interrupt";
 pub const MCP_STATUS: &str = "mcp_status";
 pub const LIST_MCP_TOOLS: &str = "list_mcp_tools";
 
-/// All 17 canonical protocol method names (13 v1.0 + 4 v1.1).
+// v1.2 backward-compatible extensions
+pub const GUI_WORKFLOW_PROGRESS: &str = "gui_workflow_progress";
+
+/// All 18 canonical protocol method names (13 v1.0 + 4 v1.1 + 1 v1.2).
 pub const ALL: &[&str] = &[
     HEALTH,
     CONFIG_UPDATE,
@@ -39,6 +42,7 @@ pub const ALL: &[&str] = &[
     INTERRUPT,
     MCP_STATUS,
     LIST_MCP_TOOLS,
+    GUI_WORKFLOW_PROGRESS,
 ];
 
 /// v1.1 screen perception & GUI automation tools executed via `mana-platform`.

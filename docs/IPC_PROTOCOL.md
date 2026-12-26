@@ -1,6 +1,6 @@
-# Mana v1.0 / v1.1 — JSON-RPC IPC Protocol Specification
+# Mana v1.0 / v1.1 / v1.2 — JSON-RPC IPC Protocol Specification
 
-- **Protocol Version:** `"1.0"` *(Mana v1.1 adds 4 backward-compatible methods, 6 GUI tool names, and optional `vision` / `mcp_servers` fields on `config_update` without bumping the wire version.)*
+- **Protocol Version:** `"1.0"` *(Mana v1.1 adds 4 backward-compatible methods, 6 GUI tool names, and optional `vision` / `mcp_servers` fields on `config_update`; Mana v1.2 adds `gui_workflow_progress`, `InterruptReason::mouse_override`, and 4 optional `VisionConfig` workflow/guard fields without bumping the wire version.)*
 - **Transport:** Newline-delimited UTF-8 JSON (`NDJSON`, one JSON object per `\n`) over `stdin` (Rust → Sidecar) and `stdout` (Sidecar → Rust).
 - **Logging:** Sidecar diagnostic logs MUST go exclusively to `stderr` (or log files), **NEVER** to `stdout`.
 - **Framing:** Every message MUST include `"jsonrpc": "2.0"` and `"protocol_version": "1.0"`.
@@ -72,7 +72,7 @@
 
 ---
 
-## 3. Canonical Methods (17 Messages: 13 v1.0 Core + 4 v1.1 Extensions)
+## 3. Canonical Methods (18 Messages: 13 v1.0 Core + 4 v1.1 + 1 v1.2 Extensions)
 
 ### 3.1 `health` (Request: Rust → Sidecar)
 Verifies sidecar liveness and reports detected hardware & loaded providers.
@@ -122,7 +122,11 @@ Pushes runtime configuration changes from Settings / Onboarding.
     "timeout_s": 30.0,
     "max_image_width": 1280,
     "dry_run_gui_actions": true,
-    "ocr_fallback": true
+    "ocr_fallback": true,
+    "max_gui_steps": 8,
+    "step_delay_ms": 450,
+    "mouse_override_enabled": true,
+    "mouse_override_threshold_px": 45
   },
   "mcp_servers": [
     {
@@ -142,7 +146,7 @@ Pushes runtime configuration changes from Settings / Onboarding.
   ]
 }
 ```
-*(v1.1: `vision` and `mcp_servers` are optional and omitted when unset for full v1.0 backward compatibility. `transport` is `"stdio" | "http"`.)*
+*(v1.1: `vision` and `mcp_servers` are optional and omitted when unset for full v1.0 backward compatibility. `transport` is `"stdio" | "http"`. v1.2: `max_gui_steps`, `step_delay_ms`, `mouse_override_enabled`, and `mouse_override_threshold_px` are optional with defaults `8`, `450`, `true`, `45` for full v1.1 backward compatibility.)*
 - **Result:** `{ "applied": true }`
 
 ### 3.3 `wake_detected` (Notification: Rust → Sidecar)
@@ -339,7 +343,7 @@ Updates the transparent Visual Guide & Dry-Run Overlay window.
 
 ### 3.15 `interrupt` (Request or Notification: Rust → Sidecar)
 Instant override for barge-in, global kill switch, or double-tap `Esc`. Handled **inline** on the sidecar reader loop so it preempts active work immediately.
-- **Valid `reason` values:** `"barge_in" | "kill_switch" | "user_cancel" | "esc_double_tap"`
+- **Valid `reason` values:** `"barge_in" | "kill_switch" | "user_cancel" | "esc_double_tap" | "mouse_override"` *(v1.2 adds `"mouse_override"` when human pointer movement takes control during an active GUI workflow.)*
 - **Params:**
 ```json
 {
@@ -403,3 +407,28 @@ Lists discovered MCP tools (optionally filtered by `server_id`).
   ]
 }
 ```
+
+---
+
+## 5. Mana v1.2 Extension Methods
+
+See [V1_2_DESIGN.md](./V1_2_DESIGN.md) for live audio runtime, global kill switch / mouse override guard, and multi-step autonomous GUI workflow architecture.
+
+### 3.18 `gui_workflow_progress` (Notification: Sidecar → Rust)
+Streams step-by-step progress of an autonomous multi-step GUI workflow (`Plan → Act → Observe → Verify`) to the Tauri host and overlay UI.
+- **Valid `phase` values:** `"observing" | "planning" | "waiting_confirm" | "executing" | "done" | "cancelled" | "stuck" | "error"`
+- **Params:**
+```json
+{
+  "workflow_id": "wf-001",
+  "goal": "باز کردن تنظیمات شبکه",
+  "step_index": 2,
+  "max_steps": 8,
+  "phase": "executing",
+  "action_label_fa": "کلیک روی تب شبکه",
+  "completed_steps": ["باز کردن پنجره تنظیمات"],
+  "message_fa": "در حال اجرای مرحله ۲ از ۸",
+  "error": null
+}
+```
+*(Optional fields: `action_label_fa`, `completed_steps`, `message_fa`, `error`.)*

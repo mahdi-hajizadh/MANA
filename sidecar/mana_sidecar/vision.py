@@ -11,6 +11,7 @@ opportunistically for image downscaling and gracefully skipped if absent.
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import logging
@@ -352,7 +353,7 @@ _SCREEN_ANALYZE_SYSTEM_PROMPT = """\
 """
 
 _GUI_PLAN_SYSTEM_PROMPT = """\
-تو ماژول برنامه‌ریزی و هدف‌گیری GUI برای دستیار دسکتاپ «مانا» هستی.
+تو ماژول برنامه‌ریزی و هدف‌گیری GUI چندمرحله‌ای برای دستیار دسکتاپ «مانا» هستی.
 بر اساس هدف کاربر، تصویر صفحه، ساختار فشردهٔ عناصر UI (با مختصات مرکز @ (cx, cy)) و تاریخچهٔ مراحل قبلی، **یک** گام بعدی مشخص را فقط در قالب JSON معتبر برگردان:
 {
   "action": "click" | "double_click" | "right_click" | "type" | "scroll" | "key_combo" | "annotate_only" | "done" | "cannot_complete",
@@ -369,8 +370,10 @@ _GUI_PLAN_SYSTEM_PROMPT = """\
 }
 قوانین:
 - اگر عنصر در UI Tree مشخص است، دقیقاً از مختصات مرکز (cx, cy) و bounds آن استفاده کن.
+- تاریخچهٔ مراحل قبلی و وضعیت فعلی صفحه را با هم مقایسه کن تا مطمئن شوی هر مرحله اثر داشته است؛ گام انجام‌شده را بی‌دلیل تکرار نکن.
 - برای عملیات حساس یا غیرقابل بازگشت (ارسال، حذف، پرداخت، خرید، فرمت، ثبت نهایی، بستن) مقدار risk_level را "high" بگذار.
-- اگر هدف قبلاً انجام شده، action="done" و اگر امکان‌پذیر نیست یا عنصر پیدا نشد، action="cannot_complete" برگردان.
+- به محض اینکه هدف کاربر در وضعیت فعلی صفحه محقق شده است، action="done" و در label_fa یک خلاصهٔ کوتاه فارسی از نتیجه برگردان.
+- اگر انجام هدف امکان‌پذیر نیست یا عنصر مورد نظر روی صفحه وجود ندارد یا خطایی مانع ادامه است، action="cannot_complete" برگردان و دلیل را کوتاه به فارسی در label_fa بنویس.
 - هیچ متنی خارج از شیء JSON ننویس.
 """
 
@@ -552,6 +555,10 @@ class VisionConfig:
     max_image_width: int = 1280
     dry_run_gui_actions: bool = True
     ocr_fallback: bool = True
+    max_gui_steps: int = 8
+    step_delay_ms: int = 450
+    mouse_override_enabled: bool = True
+    mouse_override_threshold_px: int = 45
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -564,6 +571,10 @@ class VisionConfig:
             "max_image_width": self.max_image_width,
             "dry_run_gui_actions": self.dry_run_gui_actions,
             "ocr_fallback": self.ocr_fallback,
+            "max_gui_steps": self.max_gui_steps,
+            "step_delay_ms": self.step_delay_ms,
+            "mouse_override_enabled": self.mouse_override_enabled,
+            "mouse_override_threshold_px": self.mouse_override_threshold_px,
         }
 
     @classmethod
@@ -583,6 +594,11 @@ class VisionConfig:
             max_image_width = max(0, min(4096, int(max_w_raw)))
         except (TypeError, ValueError):
             max_image_width = 1280
+        max_gui_steps = _clamp_int(raw.get("max_gui_steps", 8), 1, 20, 8)
+        step_delay_ms = _clamp_int(raw.get("step_delay_ms", 450), 0, 5000, 450)
+        mouse_override_threshold_px = _clamp_int(
+            raw.get("mouse_override_threshold_px", 45), 10, 500, 45
+        )
         return cls(
             enabled=bool(raw.get("enabled", True)),
             provider=provider,
@@ -593,6 +609,10 @@ class VisionConfig:
             max_image_width=max_image_width,
             dry_run_gui_actions=bool(raw.get("dry_run_gui_actions", True)),
             ocr_fallback=bool(raw.get("ocr_fallback", True)),
+            max_gui_steps=max_gui_steps,
+            step_delay_ms=step_delay_ms,
+            mouse_override_enabled=bool(raw.get("mouse_override_enabled", True)),
+            mouse_override_threshold_px=mouse_override_threshold_px,
         )
 
 
@@ -835,6 +855,93 @@ def format_ui_tree(
     if remaining > 0:
         lines.append(f"... (+{remaining} more elements truncated)")
     return "\n".join(lines)
+
+
+def compute_screen_fingerprint(
+    ui_tree: dict[str, Any] | None,
+    screenshot_b64: str | None = None,
+) -> str:
+    """Compute a fast deterministic hash of compact UI tree + screenshot sample.
+
+    Used by the multi-step GUI workflow engine to detect stuck/repeating states.
+    """
+    hasher = hashlib.sha256()
+    if isinstance(ui_tree, dict) and ui_tree:
+        header = (
+            f"app={ui_tree.get('app_name') or ''}|"
+            f"title={ui_tree.get('window_title') or ''}|"
+            f"size={ui_tree.get('screen_width') or 0}x{ui_tree.get('screen_height') or 0}"
+        )
+        hasher.update(header.encode("utf-8", errors="replace"))
+        elements = ui_tree.get("elements")
+        if isinstance(elements, list):
+            for el in elements[:120]:
+                if not isinstance(el, dict):
+                    continue
+                bounds = el.get("bounds") if isinstance(el.get("bounds"), dict) else {}
+                line = (
+                    f"\n{el.get('role') or ''}|{el.get('name') or ''}|"
+                    f"{el.get('value') or ''}|"
+                    f"{bounds.get('x', '')},{bounds.get('y', '')},"
+                    f"{bounds.get('width', '')},{bounds.get('height', '')}|"
+                    f"{el.get('enabled', True)}|{el.get('focused', False)}"
+                )
+                hasher.update(line.encode("utf-8", errors="replace"))
+    else:
+        hasher.update(b"no_ui_tree")
+
+    if screenshot_b64:
+        clean = _strip_data_url_prefix(screenshot_b64)
+        n = len(clean)
+        sample_parts = [
+            f"|img_len={n}|",
+            clean[:512],
+            clean[max(0, n // 2 - 256) : min(n, n // 2 + 256)],
+            clean[max(0, n - 512) :],
+        ]
+        hasher.update("".join(sample_parts).encode("ascii", errors="ignore"))
+    else:
+        hasher.update(b"|no_img")
+
+    return hasher.hexdigest()[:16]
+
+
+def format_workflow_history(
+    history: list[dict[str, Any]] | None,
+    *,
+    max_entries: int = 8,
+) -> str:
+    """Format multi-step GUI workflow history cleanly for the VLM prompt."""
+    if not history:
+        return ""
+    lines: list[str] = []
+    for fallback_idx, entry in enumerate(history[-max_entries:], start=1):
+        if not isinstance(entry, dict):
+            continue
+        step_idx = entry.get("step_index", fallback_idx)
+        action = str(entry.get("action") or "unknown")
+        label = str(entry.get("label_fa") or "").strip()
+        coords = entry.get("coords")
+        coord_str = ""
+        if isinstance(coords, (list, tuple)) and len(coords) == 2 and coords[0] is not None and coords[1] is not None:
+            coord_str = f" @({coords[0]},{coords[1]})"
+        elif isinstance(coords, dict) and coords.get("x") is not None and coords.get("y") is not None:
+            coord_str = f" @({coords['x']},{coords['y']})"
+        elif isinstance(coords, str) and coords.strip():
+            coord_str = f" @({coords.strip()})"
+        result = str(entry.get("result") or "").strip()
+        parts = [f"{step_idx}. [{action}]"]
+        if label:
+            parts.append(label)
+        if coord_str:
+            parts.append(coord_str.strip())
+        line = " ".join(parts)
+        if result:
+            line = f"{line} -> {result}"
+        lines.append(line)
+    if not lines:
+        return ""
+    return "\nتاریخچهٔ مراحل قبلی:\n" + "\n".join(lines)
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any] | None:
@@ -1591,10 +1698,7 @@ class VisionEngine:
         sw, sh = _parse_screen_dims(ui_tree, orig_size)
         tree_block = format_ui_tree(ui_tree)
         dim_hint = f"{sw}x{sh}" if sw and sh else "unknown"
-        history_block = ""
-        if history:
-            compact_hist = json.dumps(history[-6:], ensure_ascii=False)
-            history_block = f"\nتاریخچهٔ مراحل قبلی:\n{compact_hist}"
+        history_block = format_workflow_history(history)
 
         user_prompt = (
             f"هدف کاربر: {goal}\n"

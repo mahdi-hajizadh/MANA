@@ -2,11 +2,11 @@
 
 [package]
 name = "mana-app"
-version = "1.0.0"
+version = "1.2.0"
 edition = "2021"
 license = "MIT"
 authors = ["Mahdi Hajizadh <mahdi5758hajizadh@gmail.com>"]
-description = "Mana v1.0 Cross-Platform Desktop Voice Assistant (Tauri v2)"
+description = "Mana v1.2 Cross-Platform Desktop Voice Assistant (Tauri v2)"
 
 [lib]
 name = "mana_app_lib"

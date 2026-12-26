@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.2.0] — 2026-12-26 — Live Audio Runtime, OS Input Guard & Multi-Step GUI Workflows
+
+Closes the remaining runtime gaps with autonomous desktop assistants while keeping `protocol_version = "1.0"` and 100% backward compatibility with v1.0/v1.1 configs.
+
+### New
+- **Live Background Audio Capture & VAD Barge-in (`crates/mana-audio`, `app/src-tauri`)**: `AudioRuntimeController` streams 16 kHz audio (`cpal` or `pw-record`/`parec`/`arecord` fallback), tracks `AssistantActivity` (`Idle`, `Listening`, `Speaking`, `Acting`), forwards wake/utterance/barge-in events, hot-reloads barge-in thresholds on `save_settings`, and emits `"audio-status"` snapshots (`get_audio_runtime_status`).
+- **OS-Wide Global Kill Switch (`Esc × 2`) & Mouse Override Guard (`crates/mana-platform`)**: `GlobalEscapeMonitor` (`win32_get_async_key_state` on Windows, rootless `x11_xinput` on Linux X11, graceful `window_fallback_only` on Wayland/headless) plus `MouseOverrideGuard` triggering `InterruptReason::MouseOverride` (`"mouse_override"`) whenever the user physically moves the pointer beyond `mouse_override_threshold_px` outside the agent grace window.
+- **Multi-Step Autonomous GUI Workflow Engine (`sidecar/`, `crates/mana-protocol`, `app/src`)**: Bounded `Plan → Act → Observe → Verify` loop emitting `gui_workflow_progress` (18th JSON-RPC method) forwarded as Tauri event `"gui-workflow-progress"`, with stuck-state detection, interruptible step delays (`cancel_event.wait`), and per-step dry-run/high-risk confirmation.
+- **v1.2 Settings & Live Overlay UX (`app/src`)**: RTL multi-step progress pill with instant abort in both `Overlay` and `VisualGuideOverlay`, distinct `mouse_override` interrupt badge, live mic/barge-in indicator dot, `AudioRuntimeStatus` RMS card, `InputGuardStatus` capability badge (`get_input_guard_status`), and Vision controls for `max_gui_steps`, `step_delay_ms`, `mouse_override_enabled`, and `mouse_override_threshold_px`.
+
+## [1.1.0] — 2026-12-25 — Screen Awareness, Visual Guide, Barge-in & MCP Client
+
+Backward-compatible capability upgrade adding on-demand vision, visual overlays, instant interruption, and external tool integration.
+
+### New
+- **Hybrid Screen Awareness & GUI Automation (`crates/mana-platform`, `sidecar/mana_sidecar/vision.py`)**: On-demand `capture_screen`, `inspect_ui_tree`, `get_cursor_position`, `click_at`, `scroll_at`, and `press_key_combo` tools with deterministic UI-tree fast path, VLM fallback (Ollama / OpenAI-compatible), OCR fallback, and coordinate clamping.
+- **Visual Guide & Dry-Run Overlay (`VisualGuideOverlay.tsx`)**: Transparent click-through overlay rendering `box`, `arrow`, `label`, `cursor_target`, and interactive `dry_run_click` confirmation cards (`visual_annotation` JSON-RPC method).
+- **Barge-in & Kill Switch (`crates/mana-audio`, `Overlay.tsx`)**: Strict VAD barge-in config during speaking/acting, double-Esc kill switch detector, and inline `interrupt` RPC (`barge_in`, `kill_switch`, `user_cancel`, `esc_double_tap`) cancelling TTS/LLM/GUI/MCP work and clearing annotations immediately.
+- **MCP Client Support (`sidecar/mana_sidecar/mcp_client.py`, `SettingsView.tsx`)**: Safe-by-default stdio & HTTP/SSE MCP server integration with hot-reload, namespaced tools (`mcp__<server>__<tool>`), per-tool confirmation allowlists, and `mcp_status` / `list_mcp_tools` UI inspection.
+
 ## [1.0.0] — 2026-12-23 — Cross-Platform Desktop Release (Windows & Linux)
 
 Complete cross-platform rewrite combining a native **Rust + Tauri v2** desktop shell with a standalone **Python AI sidecar** over versioned NDJSON JSON-RPC 2.0.

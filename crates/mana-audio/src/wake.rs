@@ -23,6 +23,16 @@ pub trait WakeWordEngine: Send {
     fn reset(&mut self);
 }
 
+impl WakeWordEngine for Box<dyn WakeWordEngine> {
+    fn detect(&mut self, frame: &[i16]) -> Result<Option<WakeDetection>, AudioError> {
+        (**self).detect(frame)
+    }
+
+    fn reset(&mut self) {
+        (**self).reset()
+    }
+}
+
 /// Configuration for [`OnnxWakeEngine`] and [`FallbackWakeEngine`].
 #[derive(Debug, Clone)]
 pub struct OnnxWakeConfig {

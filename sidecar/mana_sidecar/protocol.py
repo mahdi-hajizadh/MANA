@@ -10,7 +10,7 @@ JSONRPC_VERSION = "2.0"
 PROTOCOL_VERSION = "1.0"
 SIDECAR_VERSION = "1.0.0"
 
-# Canonical IPC methods (13 v1.0 core + 4 v1.1 extensions = 17 messages)
+# Canonical IPC methods (13 v1.0 core + 4 v1.1 + 1 v1.2 extensions = 18 messages)
 METHOD_HEALTH = "health"
 METHOD_CONFIG_UPDATE = "config_update"
 METHOD_WAKE_DETECTED = "wake_detected"
@@ -31,6 +31,9 @@ METHOD_INTERRUPT = "interrupt"
 METHOD_MCP_STATUS = "mcp_status"
 METHOD_LIST_MCP_TOOLS = "list_mcp_tools"
 
+# v1.2 backward-compatible extensions
+METHOD_GUI_WORKFLOW_PROGRESS = "gui_workflow_progress"
+
 ALL_METHODS: frozenset[str] = frozenset(
     {
         METHOD_HEALTH,
@@ -50,6 +53,7 @@ ALL_METHODS: frozenset[str] = frozenset(
         METHOD_INTERRUPT,
         METHOD_MCP_STATUS,
         METHOD_LIST_MCP_TOOLS,
+        METHOD_GUI_WORKFLOW_PROGRESS,
     }
 )
 
@@ -138,7 +142,19 @@ VISUAL_ANNOTATION_KINDS: frozenset[str] = frozenset(
     {"box", "arrow", "label", "cursor_target", "dry_run_click"}
 )
 INTERRUPT_REASONS: frozenset[str] = frozenset(
-    {"barge_in", "kill_switch", "user_cancel", "esc_double_tap"}
+    {"barge_in", "kill_switch", "user_cancel", "esc_double_tap", "mouse_override"}
+)
+GUI_WORKFLOW_PHASES: frozenset[str] = frozenset(
+    {
+        "observing",
+        "planning",
+        "waiting_confirm",
+        "executing",
+        "done",
+        "cancelled",
+        "stuck",
+        "error",
+    }
 )
 MCP_TRANSPORTS: frozenset[str] = frozenset({"stdio", "http"})
 
@@ -239,6 +255,10 @@ class VisionConfigPayload:
     max_image_width: int = 1280
     dry_run_gui_actions: bool = True
     ocr_fallback: bool = True
+    max_gui_steps: int = 8
+    step_delay_ms: int = 450
+    mouse_override_enabled: bool = True
+    mouse_override_threshold_px: int = 45
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -251,6 +271,10 @@ class VisionConfigPayload:
             "max_image_width": self.max_image_width,
             "dry_run_gui_actions": self.dry_run_gui_actions,
             "ocr_fallback": self.ocr_fallback,
+            "max_gui_steps": self.max_gui_steps,
+            "step_delay_ms": self.step_delay_ms,
+            "mouse_override_enabled": self.mouse_override_enabled,
+            "mouse_override_threshold_px": self.mouse_override_threshold_px,
         }
 
 
@@ -435,6 +459,34 @@ class McpToolDescriptor:
             "requires_confirmation": self.requires_confirmation,
             "read_only_hint": self.read_only_hint,
             "input_schema": self.input_schema,
+        }
+
+
+@dataclass
+class GuiWorkflowProgressParams:
+    """Mirror of Rust `mana_protocol::GuiWorkflowProgressParams` (v1.2)."""
+
+    workflow_id: str
+    goal: str
+    step_index: int
+    max_steps: int
+    phase: str
+    action_label_fa: str | None = None
+    completed_steps: list[str] = field(default_factory=list)
+    message_fa: str | None = None
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "workflow_id": self.workflow_id,
+            "goal": self.goal,
+            "step_index": self.step_index,
+            "max_steps": self.max_steps,
+            "phase": self.phase,
+            "action_label_fa": self.action_label_fa,
+            "completed_steps": list(self.completed_steps),
+            "message_fa": self.message_fa,
+            "error": self.error,
         }
 
 

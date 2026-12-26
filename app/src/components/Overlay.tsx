@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  getAudioRuntimeStatus,
   isTauriRuntime,
   respondConfirmation,
   safeListen,
   triggerInterrupt,
 } from "../tauri";
 import type {
+  AudioRuntimeStatus,
   ConfirmRequestPayload,
+  GuiWorkflowPhase,
+  GuiWorkflowProgressParams,
   InterruptEventPayload,
   InterruptReason,
   OverlayPayload,
@@ -39,11 +43,34 @@ const ACTIVE_CANCELABLE_STATES = new Set<OverlayState>([
   "confirm",
 ]);
 
+const ACTIVE_WORKFLOW_PHASES = new Set<GuiWorkflowPhase>([
+  "observing",
+  "planning",
+  "waiting_confirm",
+  "executing",
+]);
+
+const WORKFLOW_PHASE_LABELS: Record<GuiWorkflowPhase, string> = {
+  observing: "در حال مشاهده",
+  planning: "در حال برنامه‌ریزی",
+  waiting_confirm: "منتظر تایید",
+  executing: "در حال اجرا",
+  done: "انجام شد",
+  cancelled: "لغو شد",
+  stuck: "توقف حلقه",
+  error: "خطا",
+};
+
+function toFaDigits(value: number | string): string {
+  const digits = ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"];
+  return String(value).replace(/\d/g, (d) => digits[Number(d)] ?? d);
+}
+
 const DOUBLE_ESC_WINDOW_MS = 800;
 
 interface InterruptBadgeState {
   label: string;
-  tone: "barge" | "kill" | "cancel";
+  tone: "barge" | "kill" | "cancel" | "override";
 }
 
 export function Overlay() {
@@ -56,9 +83,23 @@ export function Overlay() {
   const [interruptBusy, setInterruptBusy] = useState(false);
   const [interruptBadge, setInterruptBadge] =
     useState<InterruptBadgeState | null>(null);
+  const [workflow, setWorkflow] = useState<GuiWorkflowProgressParams | null>(
+    null,
+  );
+  const [audioStatus, setAudioStatus] = useState<AudioRuntimeStatus | null>(
+    null,
+  );
   const badgeTimerRef = useRef<number | null>(null);
+  const workflowTimerRef = useRef<number | null>(null);
   const lastEscTimeRef = useRef<number>(0);
   const preview = !isTauriRuntime();
+
+  const clearWorkflowTimer = useCallback(() => {
+    if (workflowTimerRef.current !== null) {
+      window.clearTimeout(workflowTimerRef.current);
+      workflowTimerRef.current = null;
+    }
+  }, []);
 
   const flashInterruptBadge = useCallback(
     (reason: InterruptReason, customLabel?: string | null) => {
@@ -69,6 +110,11 @@ export function Overlay() {
         setInterruptBadge({
           label: customLabel || "قطع مکالمه (Barge-in)",
           tone: "barge",
+        });
+      } else if (reason === "mouse_override") {
+        setInterruptBadge({
+          label: customLabel || "کنترل دستی ماوس — متوقف شد",
+          tone: "override",
         });
       } else if (reason === "kill_switch" || reason === "esc_double_tap") {
         setInterruptBadge({
@@ -96,6 +142,8 @@ export function Overlay() {
       try {
         const res = await triggerInterrupt(reason);
         setConfirmBusy(false);
+        clearWorkflowTimer();
+        setWorkflow(null);
         flashInterruptBadge(reason);
         const nextState =
           res.overlay_state || (reason === "barge_in" ? "listening" : "idle");
@@ -104,13 +152,17 @@ export function Overlay() {
           title:
             reason === "barge_in"
               ? "گوش می‌دهم…"
-              : reason === "esc_double_tap" || reason === "kill_switch"
-                ? "توقف اضطراری انجام شد"
-                : "عملیات متوقف شد",
+              : reason === "mouse_override"
+                ? "کنترل دستی ماوس — متوقف شد"
+                : reason === "esc_double_tap" || reason === "kill_switch"
+                  ? "توقف اضطراری انجام شد"
+                  : "عملیات متوقف شد",
           body:
             reason === "barge_in"
               ? "صحبت قبلی قطع شد، در حال شنیدن دستور جدید"
-              : "برای شروع دوباره بگویید «هی مانا»",
+              : reason === "mouse_override"
+                ? "کنترل ماوس به شما بازگردانده شد."
+                : "برای شروع دوباره بگویید «هی مانا»",
         });
       } catch (err) {
         setPayload({
@@ -122,7 +174,7 @@ export function Overlay() {
         setInterruptBusy(false);
       }
     },
-    [flashInterruptBadge, interruptBusy],
+    [clearWorkflowTimer, flashInterruptBadge, interruptBusy],
   );
 
   useEffect(() => {
@@ -132,11 +184,16 @@ export function Overlay() {
       if (badgeTimerRef.current !== null) {
         window.clearTimeout(badgeTimerRef.current);
       }
+      clearWorkflowTimer();
     };
-  }, []);
+  }, [clearWorkflowTimer]);
 
   useEffect(() => {
     const cleanups: Array<() => void> = [];
+
+    void getAudioRuntimeStatus()
+      .then((st) => setAudioStatus(st))
+      .catch(() => {});
 
     void safeListen<OverlayPayload>("overlay-state", (next) => {
       setConfirmBusy(false);
@@ -165,15 +222,38 @@ export function Overlay() {
       });
     }).then((fn) => cleanups.push(fn));
 
+    void safeListen<GuiWorkflowProgressParams>(
+      "gui-workflow-progress",
+      (wf) => {
+        clearWorkflowTimer();
+        setWorkflow(wf);
+        if (!ACTIVE_WORKFLOW_PHASES.has(wf.phase)) {
+          workflowTimerRef.current = window.setTimeout(() => {
+            setWorkflow(null);
+            workflowTimerRef.current = null;
+          }, 2600);
+        }
+      },
+    ).then((fn) => cleanups.push(fn));
+
+    void safeListen<AudioRuntimeStatus>("audio-status", (st) => {
+      setAudioStatus(st);
+    }).then((fn) => cleanups.push(fn));
+
     void safeListen<InterruptEventPayload>("interrupt", (evt) => {
       setConfirmBusy(false);
+      clearWorkflowTimer();
+      setWorkflow(null);
       const reason = evt.reason ?? "user_cancel";
       flashInterruptBadge(reason, evt.message_fa);
       if (evt.overlay_state) {
         setPayload((prev) => ({
           ...prev,
           state: evt.overlay_state as OverlayState,
-          title: STATE_LABELS[evt.overlay_state as OverlayState],
+          title:
+            reason === "mouse_override"
+              ? "کنترل دستی ماوس — متوقف شد"
+              : STATE_LABELS[evt.overlay_state as OverlayState],
           body: evt.message_fa ?? prev.body,
         }));
       }
@@ -181,6 +261,8 @@ export function Overlay() {
 
     void safeListen<Partial<InterruptEventPayload>>("barge-in", (evt) => {
       setConfirmBusy(false);
+      clearWorkflowTimer();
+      setWorkflow(null);
       flashInterruptBadge("barge_in", evt?.message_fa);
       setPayload({
         state: "listening",
@@ -191,6 +273,8 @@ export function Overlay() {
 
     void safeListen<Partial<InterruptEventPayload>>("kill-switch", (evt) => {
       setConfirmBusy(false);
+      clearWorkflowTimer();
+      setWorkflow(null);
       flashInterruptBadge(evt?.reason ?? "kill_switch", evt?.message_fa);
       setPayload({
         state: "idle",
@@ -202,7 +286,7 @@ export function Overlay() {
     return () => {
       cleanups.forEach((fn) => fn());
     };
-  }, [flashInterruptBadge]);
+  }, [clearWorkflowTimer, flashInterruptBadge]);
 
   useEffect(() => {
     const onKeyDown = (evt: KeyboardEvent) => {
@@ -267,6 +351,21 @@ export function Overlay() {
   }
 
   const canCancel = ACTIVE_CANCELABLE_STATES.has(payload.state);
+  const workflowIsActive = Boolean(
+    workflow && ACTIVE_WORKFLOW_PHASES.has(workflow.phase),
+  );
+  const workflowPercent = workflow
+    ? Math.min(
+        100,
+        Math.max(
+          0,
+          Math.round((workflow.step_index / Math.max(1, workflow.max_steps)) * 100),
+        ),
+      )
+    : 0;
+  const workflowDetail =
+    workflow?.action_label_fa || workflow?.message_fa || workflow?.goal || "";
+  const isMicListening = Boolean(audioStatus?.listening);
 
   return (
     <div className="overlay-root" dir="rtl">
@@ -280,13 +379,69 @@ export function Overlay() {
         </div>
       )}
 
+      {workflow && (
+        <div
+          className={`overlay-workflow-pill overlay-workflow-pill--${workflow.phase}`}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="overlay-workflow-pill__head">
+            <div className="overlay-workflow-pill__meta">
+              <span className="overlay-workflow-pill__step">
+                گام {toFaDigits(workflow.step_index)} از{" "}
+                {toFaDigits(workflow.max_steps)}
+              </span>
+              {workflowDetail && (
+                <span className="overlay-workflow-pill__detail">
+                  · {workflowDetail}
+                </span>
+              )}
+            </div>
+            <div className="overlay-workflow-pill__actions">
+              <span className="overlay-workflow-pill__phase">
+                {WORKFLOW_PHASE_LABELS[workflow.phase]}
+              </span>
+              {workflowIsActive && (
+                <button
+                  type="button"
+                  className="overlay-workflow-stop-btn"
+                  disabled={interruptBusy}
+                  onClick={() => void handleInterrupt("user_cancel")}
+                >
+                  توقف
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="overlay-workflow-pill__progress" aria-hidden="true">
+            <div
+              className="overlay-workflow-pill__fill"
+              style={{ width: `${workflowPercent}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       <div
         className={`overlay-pill overlay-pill--${payload.state} ${interruptBadge ? "overlay-pill--interrupted" : ""}`}
       >
         <Orb state={payload.state} size={52} />
 
         <div className="overlay-content">
-          <div className="overlay-title">{payload.title}</div>
+          <div className="overlay-title-row">
+            <div className="overlay-title">{payload.title}</div>
+            {isMicListening && (
+              <span
+                className={`overlay-mic-dot ${audioStatus?.barge_in_enabled ? "overlay-mic-dot--barge" : ""}`}
+                title={
+                  audioStatus?.barge_in_enabled
+                    ? `شنود و Barge-in فعال (${audioStatus.backend})`
+                    : `شنود فعال (${audioStatus?.backend ?? ""})`
+                }
+                aria-label="میکروفون فعال"
+              />
+            )}
+          </div>
           {(payload.confirm_summary || payload.body) && (
             <div className="overlay-body">
               {payload.state === "confirm" && payload.confirm_summary
@@ -349,6 +504,33 @@ export function Overlay() {
             onClick={() => flashInterruptBadge("kill_switch")}
           >
             test kill
+          </button>
+          <button
+            className="chip"
+            onClick={() => flashInterruptBadge("mouse_override")}
+          >
+            test mouse
+          </button>
+          <button
+            className="chip"
+            onClick={() => {
+              clearWorkflowTimer();
+              setWorkflow((prev) =>
+                prev
+                  ? null
+                  : {
+                      workflow_id: "wf-preview",
+                      goal: "باز کردن تنظیمات شبکه",
+                      step_index: 2,
+                      max_steps: 8,
+                      phase: "executing",
+                      action_label_fa: "کلیک روی دکمه ارسال",
+                      completed_steps: ["مشاهده صفحه"],
+                    },
+              );
+            }}
+          >
+            test workflow
           </button>
         </div>
       )}

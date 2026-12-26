@@ -9,6 +9,7 @@ use mana_protocol::{
     decode_line, encode_line, error_codes, generate_protocol_schema_json, CancelParams,
     ConfigUpdateParams, ConfigUpdateResult, ConfirmRequestParams, ConfirmResponseParams,
     HardwareInfo, HealthParams, HealthResult, InterruptParams, InterruptReason, InterruptResult,
+    GuiWorkflowPhase, GuiWorkflowProgressParams,
     JsonRpcError, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, ListMcpToolsParams,
     ListMcpToolsResult, McpServerConfig, McpServerStatus, McpStatusParams, McpStatusResult,
     McpToolDescriptor, McpTransport, OverlayState, OverlayStateParams, ProtocolError,
@@ -54,7 +55,7 @@ fn constants_and_error_codes_match_spec() {
     assert_eq!(error_codes::name(-32004), Some("MODEL_NOT_READY"));
     assert_eq!(error_codes::name(-99999), None);
 
-    assert_eq!(methods::ALL.len(), 17);
+    assert_eq!(methods::ALL.len(), 18);
     for expected in [
         "health",
         "config_update",
@@ -73,6 +74,7 @@ fn constants_and_error_codes_match_spec() {
         "interrupt",
         "mcp_status",
         "list_mcp_tools",
+        "gui_workflow_progress",
     ] {
         assert!(
             methods::ALL.contains(&expected),
@@ -356,6 +358,7 @@ fn round_trip_interrupt_request_and_notification() {
         (InterruptReason::KillSwitch, "kill_switch"),
         (InterruptReason::UserCancel, "user_cancel"),
         (InterruptReason::EscDoubleTap, "esc_double_tap"),
+        (InterruptReason::MouseOverride, "mouse_override"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), json!(expected_str));
     }
@@ -467,6 +470,86 @@ fn round_trip_mcp_status_and_list_tools() {
             .unwrap(),
         list_res
     );
+}
+
+#[test]
+fn vision_config_v1_1_backward_compat_and_v1_2_defaults() {
+    let default_cfg = VisionConfig::default();
+    assert_eq!(default_cfg.max_gui_steps, 8);
+    assert_eq!(default_cfg.step_delay_ms, 450);
+    assert!(default_cfg.mouse_override_enabled);
+    assert_eq!(default_cfg.mouse_override_threshold_px, 45);
+
+    // v1.1 payload omitting all v1.2 fields deserializes cleanly with defaults
+    let legacy_v11 = json!({
+        "enabled": true,
+        "provider": "openai_compatible",
+        "base_url": "http://127.0.0.1:8000/v1",
+        "model": "qwen2.5-vl",
+        "api_key": "sk-test",
+        "timeout_s": 25.0,
+        "max_image_width": 1024,
+        "dry_run_gui_actions": false,
+        "ocr_fallback": true
+    });
+    let parsed: VisionConfig = serde_json::from_value(legacy_v11).unwrap();
+    assert!(!parsed.dry_run_gui_actions);
+    assert_eq!(parsed.provider, "openai_compatible");
+    assert_eq!(parsed.max_gui_steps, 8);
+    assert_eq!(parsed.step_delay_ms, 450);
+    assert!(parsed.mouse_override_enabled);
+    assert_eq!(parsed.mouse_override_threshold_px, 45);
+}
+
+#[test]
+fn round_trip_gui_workflow_progress() {
+    for (phase, expected_str) in [
+        (GuiWorkflowPhase::Observing, "observing"),
+        (GuiWorkflowPhase::Planning, "planning"),
+        (GuiWorkflowPhase::WaitingConfirm, "waiting_confirm"),
+        (GuiWorkflowPhase::Executing, "executing"),
+        (GuiWorkflowPhase::Done, "done"),
+        (GuiWorkflowPhase::Cancelled, "cancelled"),
+        (GuiWorkflowPhase::Stuck, "stuck"),
+        (GuiWorkflowPhase::Error, "error"),
+    ] {
+        assert_eq!(serde_json::to_value(phase).unwrap(), json!(expected_str));
+    }
+
+    let params = GuiWorkflowProgressParams {
+        workflow_id: "wf-001".to_owned(),
+        goal: "باز کردن تنظیمات شبکه".to_owned(),
+        step_index: 2,
+        max_steps: 8,
+        phase: GuiWorkflowPhase::Executing,
+        action_label_fa: Some("کلیک روی تب شبکه".to_owned()),
+        completed_steps: vec!["باز کردن پنجره تنظیمات".to_owned()],
+        message_fa: Some("در حال اجرای مرحله ۲ از ۸".to_owned()),
+        error: None,
+    };
+    let notif = JsonRpcNotification::typed(methods::GUI_WORKFLOW_PROGRESS, &params).unwrap();
+    let RpcMessage::Notification(parsed) = round_trip_message(&RpcMessage::Notification(notif))
+    else {
+        panic!("expected notification");
+    };
+    assert_eq!(
+        parsed.parse_params::<GuiWorkflowProgressParams>().unwrap(),
+        params
+    );
+
+    // Optional fields default cleanly when omitted
+    let minimal: GuiWorkflowProgressParams = serde_json::from_value(json!({
+        "workflow_id": "wf-min",
+        "goal": "تست",
+        "step_index": 0,
+        "max_steps": 8,
+        "phase": "observing"
+    }))
+    .unwrap();
+    assert!(minimal.action_label_fa.is_none());
+    assert!(minimal.completed_steps.is_empty());
+    assert!(minimal.message_fa.is_none());
+    assert!(minimal.error.is_none());
 }
 
 #[test]
@@ -869,6 +952,8 @@ fn committed_schema_matches_live_generated_schema() {
         "ListMcpToolsParams",
         "McpToolDescriptor",
         "ListMcpToolsResult",
+        "GuiWorkflowPhase",
+        "GuiWorkflowProgressParams",
     ] {
         assert!(
             defs.contains_key(expected),

@@ -1,8 +1,12 @@
 use crate::downloader::ModelInfo;
 use crate::settings::{self, AppSettings};
-use crate::sidecar::SidecarHealth;
+use crate::sidecar::{SidecarHealth, EVENT_AUDIO_STATUS};
 use crate::AppState;
-use mana_platform::PlatformCapabilities;
+use mana_audio::AudioRuntimeStatus;
+use mana_platform::{
+    probe_global_escape_capability, InputGuardStatus, PlatformCapabilities,
+    DEFAULT_MOUSE_OVERRIDE_THRESHOLD_PX,
+};
 use mana_protocol::{InterruptReason, InterruptResult, ListMcpToolsResult, McpStatusResult};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
@@ -118,6 +122,13 @@ pub async fn save_settings(
     if let Ok(mut detector) = state.kill_switch.lock() {
         detector.set_config(settings.kill_switch.clone());
     }
+    if let Ok(mut guard) = state.mouse_override.lock() {
+        guard.set_config(settings.mouse_override_config());
+    }
+    state
+        .audio_runtime
+        .update_barge_in_config(settings.barge_in.clone());
+    let _ = app.emit(EVENT_AUDIO_STATUS, state.audio_runtime.status());
 
     // Sync OS autostart preference cleanly.
     let autolaunch = app.autolaunch();
@@ -162,10 +173,30 @@ pub async fn toggle_listening(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    let next = !state.listening.load(Ordering::SeqCst);
-    state.listening.store(next, Ordering::SeqCst);
-    let _ = app.emit("listening-changed", next);
-    Ok(next)
+    if state.audio_runtime.status().running {
+        crate::stop_audio_capture(&app, &state.audio_runtime, &state.listening);
+        return Ok(false);
+    }
+
+    let preferred_mic = {
+        let cfg = state.settings.lock().await;
+        let mic = cfg.microphone.trim();
+        if mic.is_empty() || mic.eq_ignore_ascii_case("default") {
+            None
+        } else {
+            Some(mic.to_string())
+        }
+    };
+
+    let started = crate::start_audio_capture(
+        app,
+        state.sidecar.clone(),
+        state.audio_runtime.clone(),
+        state.listening.clone(),
+        preferred_mic,
+    )
+    .await;
+    Ok(started)
 }
 
 #[tauri::command]
@@ -207,8 +238,22 @@ pub async fn restart_sidecar(state: State<'_, AppState>) -> Result<SystemStatusD
 }
 
 #[tauri::command]
-pub async fn test_wake_word(state: State<'_, AppState>) -> Result<WakeTestResultDto, String> {
+pub async fn test_wake_word(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<WakeTestResultDto, String> {
     let cfg = state.settings.lock().await.clone();
+
+    if state.audio_runtime.force_trigger_wake() {
+        let _ = app.emit(EVENT_AUDIO_STATUS, state.audio_runtime.status());
+        return Ok(WakeTestResultDto {
+            ok: true,
+            wake_word: cfg.wake_word,
+            confidence: 1.0,
+            message_fa: "رویداد بیداری روی پایپ‌لاین صوتی زنده ارسال شد.".to_string(),
+        });
+    }
+
     let wake_model = state.downloader.models_dir().join("hey_mana.onnx");
 
     let (ok, confidence, message_fa) = if wake_model.is_file() {
@@ -284,4 +329,38 @@ pub async fn list_mcp_tools(
     server_id: Option<String>,
 ) -> Result<ListMcpToolsResult, String> {
     state.sidecar.list_mcp_tools(server_id).await
+}
+
+#[tauri::command]
+pub async fn get_audio_runtime_status(
+    state: State<'_, AppState>,
+) -> Result<AudioRuntimeStatus, String> {
+    Ok(state.audio_runtime.status())
+}
+
+#[tauri::command]
+pub async fn get_input_guard_status(
+    state: State<'_, AppState>,
+) -> Result<InputGuardStatus, String> {
+    let (escape_capability, escape_monitor_running) = state
+        .escape_monitor
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|m| (m.capability().clone(), m.is_running())))
+        .unwrap_or_else(|| (probe_global_escape_capability(), false));
+    let (mouse_override_enabled, mouse_override_active, mouse_override_threshold_px) = state
+        .mouse_override
+        .lock()
+        .map(|g| {
+            let cfg = g.config();
+            (cfg.enabled, g.is_active(), cfg.threshold_px)
+        })
+        .unwrap_or((false, false, DEFAULT_MOUSE_OVERRIDE_THRESHOLD_PX));
+    Ok(InputGuardStatus {
+        escape_capability,
+        escape_monitor_running,
+        mouse_override_enabled,
+        mouse_override_active,
+        mouse_override_threshold_px,
+    })
 }

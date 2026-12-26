@@ -1,15 +1,15 @@
-use crate::dispatcher::dispatch_tool;
+use crate::dispatcher::{dispatch_tool_with_guard, input_guard_now_ms};
 use crate::settings::AppSettings;
-use mana_audio::{AssistantActivity, PipelineEvent};
-use mana_platform::SystemBackend;
+use mana_audio::{AssistantActivity, AudioRuntimeController, PipelineEvent};
+use mana_platform::{CursorPosition, MouseOverrideGuard, SystemBackend};
 use mana_protocol::{
-    decode_line, encode_line, error_codes, methods, ConfirmResponseParams, HardwareInfo,
-    HealthParams, HealthResult, InterruptParams, InterruptReason, InterruptResult, JsonRpcError,
-    JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, ListMcpToolsParams, ListMcpToolsResult,
-    McpStatusParams, McpStatusResult, OverlayState, OverlayStateParams, ProviderInfo, RpcMessage,
-    ShutdownParams, SpeakParams, ToolCallParams, TranscriptParams, UtteranceAudioParams,
-    UtteranceAudioResult, VisualAnnotationKind, VisualAnnotationOp, VisualAnnotationParams,
-    WakeDetectedParams,
+    decode_line, encode_line, error_codes, methods, ConfirmResponseParams, GuiWorkflowPhase,
+    GuiWorkflowProgressParams, HardwareInfo, HealthParams, HealthResult, InterruptParams,
+    InterruptReason, InterruptResult, JsonRpcError, JsonRpcNotification, JsonRpcRequest,
+    JsonRpcResponse, ListMcpToolsParams, ListMcpToolsResult, McpStatusParams, McpStatusResult,
+    OverlayState, OverlayStateParams, ProviderInfo, RpcMessage, ShutdownParams, SpeakParams,
+    ToolCallParams, TranscriptParams, UtteranceAudioParams, UtteranceAudioResult,
+    VisualAnnotationKind, VisualAnnotationOp, VisualAnnotationParams, WakeDetectedParams,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -26,12 +26,15 @@ use tokio::sync::{oneshot, Mutex};
 
 const MAX_AUTO_RESTARTS: u32 = 5;
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(2);
+const MOUSE_OVERRIDE_POLL_INTERVAL_MS: u64 = 60;
 
 pub const VISUAL_GUIDE_WINDOW: &str = "visual-guide";
 pub const EVENT_VISUAL_ANNOTATION: &str = "visual-annotation";
 pub const EVENT_INTERRUPT: &str = "interrupt";
 pub const EVENT_BARGE_IN: &str = "barge-in";
 pub const EVENT_KILL_SWITCH: &str = "kill-switch";
+pub const EVENT_GUI_WORKFLOW_PROGRESS: &str = "gui-workflow-progress";
+pub const EVENT_AUDIO_STATUS: &str = "audio-status";
 
 /// Event payload emitted to frontend windows when barge-in or kill switch fires.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +53,61 @@ pub trait ActivitySink: Send + Sync {
     fn set_activity(&self, activity: AssistantActivity);
 }
 
+/// Bridges [`SidecarSupervisor`] activity updates directly into [`AudioRuntimeController`].
+pub struct AudioActivitySink {
+    controller: Arc<AudioRuntimeController>,
+}
+
+impl AudioActivitySink {
+    pub fn new(controller: Arc<AudioRuntimeController>) -> Self {
+        Self { controller }
+    }
+}
+
+impl ActivitySink for AudioActivitySink {
+    fn set_activity(&self, activity: AssistantActivity) {
+        self.controller.set_assistant_activity(activity);
+    }
+}
+
+/// Returns `true` when the mouse-override guard should be armed for `phase`,
+/// and `false` when it must be disarmed (including `WaitingConfirm` so the
+/// user can move the mouse freely to click Approve/Cancel).
+pub fn should_arm_mouse_override(phase: GuiWorkflowPhase) -> bool {
+    matches!(
+        phase,
+        GuiWorkflowPhase::Observing | GuiWorkflowPhase::Planning | GuiWorkflowPhase::Executing
+    )
+}
+
+/// Applies a `gui_workflow_progress` phase transition to `guard`.
+///
+/// Returns:
+/// - `Some(true)` if the guard transitioned from inactive -> active
+/// - `Some(false)` if the guard transitioned from active -> inactive
+/// - `None` if active state did not change
+pub fn apply_workflow_phase_to_guard(
+    guard: &mut MouseOverrideGuard,
+    phase: GuiWorkflowPhase,
+    cursor_provider: impl FnOnce() -> Option<CursorPosition>,
+) -> Option<bool> {
+    let was_active = guard.is_active();
+    if should_arm_mouse_override(phase) {
+        if !was_active {
+            if let Some(cursor) = cursor_provider() {
+                guard.begin_workflow(cursor);
+                return Some(true);
+            }
+        }
+        None
+    } else if was_active {
+        guard.end_workflow();
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Maps a sidecar [`OverlayState`] into `mana-audio`'s [`AssistantActivity`].
 pub fn overlay_state_to_activity(state: OverlayState) -> AssistantActivity {
     match state {
@@ -66,7 +124,8 @@ pub fn default_overlay_state_for_interrupt(reason: InterruptReason) -> OverlaySt
         InterruptReason::BargeIn => OverlayState::Listening,
         InterruptReason::KillSwitch
         | InterruptReason::UserCancel
-        | InterruptReason::EscDoubleTap => OverlayState::Idle,
+        | InterruptReason::EscDoubleTap
+        | InterruptReason::MouseOverride => OverlayState::Idle,
     }
 }
 
@@ -75,6 +134,7 @@ pub fn interrupt_message_fa(reason: InterruptReason) -> &'static str {
     match reason {
         InterruptReason::BargeIn => "در حال گوش دادن به شما…",
         InterruptReason::EscDoubleTap => "توقف فوری فعال شد (Esc×2).",
+        InterruptReason::MouseOverride => "حرکت دستی ماوس تشخیص داده شد — کنترل به شما برگشت.",
         InterruptReason::KillSwitch => "توقف فوری فعال شد.",
         InterruptReason::UserCancel => "عملیات متوقف شد.",
     }
@@ -227,10 +287,24 @@ pub struct SidecarSupervisor {
     annotations: Arc<std::sync::Mutex<VisualAnnotationTracker>>,
     activity: Arc<std::sync::Mutex<AssistantActivity>>,
     activity_sink: Arc<std::sync::Mutex<Option<Arc<dyn ActivitySink>>>>,
+    mouse_override: Arc<std::sync::Mutex<MouseOverrideGuard>>,
+    mouse_poll_running: Arc<AtomicBool>,
 }
 
 impl SidecarSupervisor {
     pub fn new(app: AppHandle, backend: Arc<dyn SystemBackend>) -> Self {
+        Self::with_mouse_override(
+            app,
+            backend,
+            Arc::new(std::sync::Mutex::new(MouseOverrideGuard::default())),
+        )
+    }
+
+    pub fn with_mouse_override(
+        app: AppHandle,
+        backend: Arc<dyn SystemBackend>,
+        mouse_override: Arc<std::sync::Mutex<MouseOverrideGuard>>,
+    ) -> Self {
         Self {
             app,
             backend,
@@ -247,7 +321,79 @@ impl SidecarSupervisor {
             annotations: Arc::new(std::sync::Mutex::new(VisualAnnotationTracker::default())),
             activity: Arc::new(std::sync::Mutex::new(AssistantActivity::Idle)),
             activity_sink: Arc::new(std::sync::Mutex::new(None)),
+            mouse_override,
+            mouse_poll_running: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn handle_gui_workflow_progress(&self, params: &GuiWorkflowProgressParams) {
+        let transition = self.mouse_override.lock().ok().and_then(|mut guard| {
+            apply_workflow_phase_to_guard(&mut guard, params.phase, || {
+                self.backend.get_cursor_position().ok()
+            })
+        });
+        if matches!(transition, Some(true)) {
+            let enabled = self
+                .mouse_override
+                .lock()
+                .map(|g| g.config().enabled)
+                .unwrap_or(false);
+            if enabled {
+                self.ensure_mouse_override_poll_loop();
+            }
+        }
+    }
+
+    fn ensure_mouse_override_poll_loop(&self) {
+        if self.mouse_poll_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let sup = self.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(MOUSE_OVERRIDE_POLL_INTERVAL_MS)).await;
+                let (active, enabled) = match sup.mouse_override.lock() {
+                    Ok(g) => (g.is_active(), g.config().enabled),
+                    Err(_) => (false, false),
+                };
+                if !active || !enabled {
+                    sup.mouse_poll_running.store(false, Ordering::SeqCst);
+                    let recheck = sup
+                        .mouse_override
+                        .lock()
+                        .map(|g| g.is_active() && g.config().enabled)
+                        .unwrap_or(false);
+                    if recheck && !sup.mouse_poll_running.swap(true, Ordering::SeqCst) {
+                        continue;
+                    }
+                    break;
+                }
+                let backend = sup.backend.clone();
+                let pos =
+                    match tokio::task::spawn_blocking(move || backend.get_cursor_position()).await {
+                        Ok(Ok(p)) => p,
+                        _ => continue,
+                    };
+                let fired = sup
+                    .mouse_override
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.check_cursor(pos, input_guard_now_ms()));
+                if let Some(ev) = fired {
+                    tracing::info!(
+                        "mouse override detected: expected=({}, {}), actual=({}, {}), dist={}px",
+                        ev.expected.x,
+                        ev.expected.y,
+                        ev.actual.x,
+                        ev.actual.y,
+                        ev.distance_px
+                    );
+                    sup.mouse_poll_running.store(false, Ordering::SeqCst);
+                    let _ = sup.send_interrupt(InterruptReason::MouseOverride).await;
+                    break;
+                }
+            }
+        });
     }
 
     pub fn set_activity_sink(&self, sink: Arc<dyn ActivitySink>) {
@@ -595,6 +741,17 @@ impl SidecarSupervisor {
                     let _ = self.app.emit("speak", &params);
                 }
             }
+            methods::GUI_WORKFLOW_PROGRESS => {
+                match notif.parse_params::<GuiWorkflowProgressParams>() {
+                    Ok(params) => {
+                        self.handle_gui_workflow_progress(&params);
+                        let _ = self.app.emit(EVENT_GUI_WORKFLOW_PROGRESS, &params);
+                    }
+                    Err(err) => {
+                        tracing::warn!("invalid gui_workflow_progress notification: {err}");
+                    }
+                }
+            }
             other => {
                 tracing::debug!("unhandled sidecar notification: {other}");
             }
@@ -608,15 +765,18 @@ impl SidecarSupervisor {
                 let resp = match parsed {
                     Ok(call) => {
                         let backend = self.backend.clone();
-                        let result = tokio::task::spawn_blocking(move || dispatch_tool(&*backend, &call))
-                            .await
-                            .unwrap_or_else(|e| mana_protocol::ToolResultPayload {
-                                call_id: "unknown".to_string(),
-                                ok: false,
-                                message_fa: format!("خطای داخلی اجرا: {e}"),
-                                data: None,
-                                error_code: Some(error_codes::INTERNAL_ERROR),
-                            });
+                        let mouse_override = self.mouse_override.clone();
+                        let result = tokio::task::spawn_blocking(move || {
+                            dispatch_tool_with_guard(&*backend, &call, Some(&mouse_override))
+                        })
+                        .await
+                        .unwrap_or_else(|e| mana_protocol::ToolResultPayload {
+                            call_id: "unknown".to_string(),
+                            ok: false,
+                            message_fa: format!("خطای داخلی اجرا: {e}"),
+                            data: None,
+                            error_code: Some(error_codes::INTERNAL_ERROR),
+                        });
                         match JsonRpcResponse::ok_typed(req.id, &result) {
                             Ok(r) => r,
                             Err(e) => JsonRpcResponse::err(
@@ -790,6 +950,22 @@ impl SidecarSupervisor {
         self.send_request(methods::UTTERANCE_AUDIO, &params).await
     }
 
+    pub async fn send_utterance_audio_encoded(
+        &self,
+        audio_base64: String,
+        sample_rate: u32,
+    ) -> Result<UtteranceAudioResult, String> {
+        let params = UtteranceAudioParams {
+            utterance_id: self.alloc_id("utt"),
+            sample_rate,
+            channels: 1,
+            format: "pcm_s16le".to_string(),
+            audio_base64,
+            text_override: None,
+        };
+        self.send_request(methods::UTTERANCE_AUDIO, &params).await
+    }
+
     pub async fn send_confirm_response(
         &self,
         confirm_id: String,
@@ -824,6 +1000,9 @@ impl SidecarSupervisor {
         let message_fa = interrupt_message_fa(reason).to_string();
 
         // Immediate local preemption before awaiting sidecar round-trip.
+        if let Ok(mut guard) = self.mouse_override.lock() {
+            guard.end_workflow();
+        }
         self.clear_visual_annotations();
         self.set_assistant_activity(overlay_state_to_activity(next_state));
 
@@ -838,7 +1017,9 @@ impl SidecarSupervisor {
             InterruptReason::BargeIn => {
                 let _ = self.app.emit(EVENT_BARGE_IN, &event_payload);
             }
-            InterruptReason::KillSwitch | InterruptReason::EscDoubleTap => {
+            InterruptReason::KillSwitch
+            | InterruptReason::EscDoubleTap
+            | InterruptReason::MouseOverride => {
                 let _ = self.app.emit(EVENT_KILL_SWITCH, &event_payload);
             }
             InterruptReason::UserCancel => {}
@@ -909,6 +1090,9 @@ impl SidecarSupervisor {
     }
 
     pub async fn shutdown(&self) {
+        if let Ok(mut guard) = self.mouse_override.lock() {
+            guard.end_workflow();
+        }
         {
             let mut st = self.inner.lock().await;
             st.shutting_down = true;
@@ -1064,6 +1248,121 @@ mod tests {
             default_overlay_state_for_interrupt(InterruptReason::UserCancel),
             OverlayState::Idle
         );
+        assert_eq!(
+            default_overlay_state_for_interrupt(InterruptReason::MouseOverride),
+            OverlayState::Idle
+        );
+
+        let mouse_msg = interrupt_message_fa(InterruptReason::MouseOverride);
+        assert!(mouse_msg.contains("ماوس"));
+        let payload = InterruptEventPayload {
+            reason: InterruptReason::MouseOverride,
+            message_fa: Some(mouse_msg.to_string()),
+            overlay_state: Some(default_overlay_state_for_interrupt(
+                InterruptReason::MouseOverride,
+            )),
+            cleared_annotations: true,
+        };
+        let encoded = serde_json::to_value(&payload).unwrap();
+        assert_eq!(encoded["reason"], "mouse_override");
+        assert_eq!(encoded["overlay_state"], "idle");
+        assert_eq!(encoded["cleared_annotations"], true);
+    }
+
+    #[test]
+    fn gui_workflow_phase_arms_and_disarms_mouse_override_safely() {
+        use mana_platform::MouseOverrideConfig;
+
+        let mut guard = MouseOverrideGuard::new(MouseOverrideConfig::default());
+        assert!(!guard.is_active());
+
+        // Observing arms the guard with the initial cursor position.
+        assert_eq!(
+            apply_workflow_phase_to_guard(&mut guard, GuiWorkflowPhase::Observing, || Some(
+                CursorPosition { x: 100, y: 100 }
+            )),
+            Some(true)
+        );
+        assert!(guard.is_active());
+
+        // Planning / Executing keep the guard armed without re-arming.
+        assert_eq!(
+            apply_workflow_phase_to_guard(&mut guard, GuiWorkflowPhase::Planning, || Some(
+                CursorPosition { x: 999, y: 999 }
+            )),
+            None
+        );
+        assert!(guard.is_active());
+        assert_eq!(
+            apply_workflow_phase_to_guard(&mut guard, GuiWorkflowPhase::Executing, || Some(
+                CursorPosition { x: 999, y: 999 }
+            )),
+            None
+        );
+        assert!(guard.is_active());
+
+        // WaitingConfirm MUST disarm so the user can move the mouse freely to click Approve/Cancel.
+        assert_eq!(
+            apply_workflow_phase_to_guard(&mut guard, GuiWorkflowPhase::WaitingConfirm, || Some(
+                CursorPosition { x: 100, y: 100 }
+            )),
+            Some(false)
+        );
+        assert!(!guard.is_active());
+        assert!(guard
+            .check_cursor(CursorPosition { x: 900, y: 800 }, 500)
+            .is_none());
+
+        // Resuming Executing after approval re-arms cleanly.
+        assert_eq!(
+            apply_workflow_phase_to_guard(&mut guard, GuiWorkflowPhase::Executing, || Some(
+                CursorPosition { x: 250, y: 250 }
+            )),
+            Some(true)
+        );
+        assert!(guard.is_active());
+
+        // All terminal phases disarm cleanly.
+        for terminal in [
+            GuiWorkflowPhase::Done,
+            GuiWorkflowPhase::Cancelled,
+            GuiWorkflowPhase::Stuck,
+            GuiWorkflowPhase::Error,
+        ] {
+            guard.begin_workflow(CursorPosition { x: 200, y: 200 });
+            assert_eq!(
+                apply_workflow_phase_to_guard(&mut guard, terminal, || None),
+                Some(false)
+            );
+            assert!(!guard.is_active(), "{terminal:?} must disarm mouse override");
+        }
+
+        // Unavailable cursor (e.g. headless Wayland) safely leaves guard inactive.
+        assert_eq!(
+            apply_workflow_phase_to_guard(&mut guard, GuiWorkflowPhase::Observing, || None),
+            None
+        );
+        assert!(!guard.is_active());
+    }
+
+    #[test]
+    fn audio_activity_sink_bridges_to_controller() {
+        use mana_audio::PipelineConfig;
+
+        let controller = Arc::new(AudioRuntimeController::new(PipelineConfig::default()));
+        let sink = AudioActivitySink::new(controller.clone());
+
+        sink.set_activity(overlay_state_to_activity(OverlayState::Speaking));
+        assert_eq!(controller.status().activity, AssistantActivity::Speaking);
+
+        sink.set_activity(overlay_state_to_activity(OverlayState::Thinking));
+        assert_eq!(controller.status().activity, AssistantActivity::Acting);
+
+        sink.set_activity(overlay_state_to_activity(OverlayState::Listening));
+        assert_eq!(controller.status().activity, AssistantActivity::Listening);
+
+        sink.set_activity(overlay_state_to_activity(OverlayState::Idle));
+        assert_eq!(controller.status().activity, AssistantActivity::Idle);
     }
 
     #[test]

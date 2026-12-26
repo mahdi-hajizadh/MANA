@@ -79,7 +79,8 @@ export type InterruptReason =
   | "barge_in"
   | "kill_switch"
   | "user_cancel"
-  | "esc_double_tap";
+  | "esc_double_tap"
+  | "mouse_override";
 
 export interface InterruptResult {
   interrupted: boolean;
@@ -115,7 +116,7 @@ export interface KillSwitchSettings {
   min_interval_ms: number;
 }
 
-// ---------- Mana v1.1: Vision Config ----------
+// ---------- Mana v1.1 / v1.2: Vision Config ----------
 
 export interface VisionConfig {
   enabled: boolean;
@@ -127,6 +128,59 @@ export interface VisionConfig {
   max_image_width: number;
   dry_run_gui_actions: boolean;
   ocr_fallback: boolean;
+  max_gui_steps: number;
+  step_delay_ms: number;
+  mouse_override_enabled: boolean;
+  mouse_override_threshold_px: number;
+}
+
+// ---------- Mana v1.2: Multi-Step GUI Workflows & Runtime Status ----------
+
+export type GuiWorkflowPhase =
+  | "observing"
+  | "planning"
+  | "waiting_confirm"
+  | "executing"
+  | "done"
+  | "cancelled"
+  | "stuck"
+  | "error";
+
+export interface GuiWorkflowProgressParams {
+  workflow_id: string;
+  goal: string;
+  step_index: number;
+  max_steps: number;
+  phase: GuiWorkflowPhase;
+  action_label_fa?: string | null;
+  completed_steps: string[];
+  message_fa?: string | null;
+  error?: string | null;
+}
+
+export type AssistantActivity = "Idle" | "Listening" | "Speaking" | "Acting";
+
+export interface AudioRuntimeStatus {
+  running: boolean;
+  listening: boolean;
+  backend: string;
+  device_name: string | null;
+  activity: AssistantActivity;
+  barge_in_enabled: boolean;
+  last_rms: number;
+  last_error: string | null;
+}
+
+export type GlobalEscapeCapability =
+  | { kind: "native_os_hook"; backend: string }
+  | { kind: "window_fallback_only"; reason: string };
+
+export interface InputGuardStatus {
+  escape_capability: GlobalEscapeCapability;
+  escape_monitor_running: boolean;
+  mouse_override_enabled: boolean;
+  mouse_override_active: boolean;
+  mouse_override_threshold_px: number;
 }
 
 // ---------- Mana v1.1: MCP Client ----------

@@ -7,10 +7,24 @@ import {
   triggerInterrupt,
 } from "../tauri";
 import type {
+  GuiWorkflowPhase,
+  GuiWorkflowProgressParams,
   InterruptEventPayload,
   VisualAnnotationItem,
   VisualAnnotationParams,
 } from "../types";
+
+const ACTIVE_WORKFLOW_PHASES = new Set<GuiWorkflowPhase>([
+  "observing",
+  "planning",
+  "waiting_confirm",
+  "executing",
+]);
+
+function toFaDigits(value: number | string): string {
+  const digits = ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"];
+  return String(value).replace(/\d/g, (d) => digits[Number(d)] ?? d);
+}
 
 interface ViewportSize {
   width: number;
@@ -254,6 +268,9 @@ export function VisualGuideOverlay() {
   const [viewport, setViewport] = useState<ViewportSize>(() => getViewportSize());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [workflow, setWorkflow] = useState<GuiWorkflowProgressParams | null>(
+    null,
+  );
   const timersRef = useRef<Map<string, number>>(new Map());
   const feedbackTimerRef = useRef<number | null>(null);
   const lastEscTimeRef = useRef<number>(0);
@@ -364,14 +381,30 @@ export function VisualGuideOverlay() {
       applyPayload(payload);
     }).then((fn) => cleanups.push(fn));
 
+    void safeListen<GuiWorkflowProgressParams>(
+      "gui-workflow-progress",
+      (wf) => {
+        if (ACTIVE_WORKFLOW_PHASES.has(wf.phase)) {
+          setWorkflow(wf);
+        } else {
+          setWorkflow(null);
+        }
+      },
+    ).then((fn) => cleanups.push(fn));
+
     void safeListen<InterruptEventPayload>("interrupt", (evt) => {
+      setWorkflow(null);
       if (evt.cleared_annotations !== false) {
         clearAllTimers();
         setItems([]);
       }
+      if (evt.reason === "mouse_override") {
+        flashFeedback(evt.message_fa || "کنترل دستی ماوس — متوقف شد");
+      }
     }).then((fn) => cleanups.push(fn));
 
     void safeListen<Partial<InterruptEventPayload>>("kill-switch", () => {
+      setWorkflow(null);
       clearAllTimers();
       setItems([]);
     }).then((fn) => cleanups.push(fn));
@@ -379,7 +412,7 @@ export function VisualGuideOverlay() {
     return () => {
       cleanups.forEach((fn) => fn());
     };
-  }, [applyPayload, clearAllTimers]);
+  }, [applyPayload, clearAllTimers, flashFeedback]);
 
   useEffect(() => {
     const onKeyDown = (evt: KeyboardEvent) => {
@@ -387,6 +420,7 @@ export function VisualGuideOverlay() {
       const now = Date.now();
       if (now - lastEscTimeRef.current <= DOUBLE_ESC_WINDOW_MS) {
         lastEscTimeRef.current = 0;
+        setWorkflow(null);
         clearAllTimers();
         setItems([]);
         void triggerInterrupt("esc_double_tap");
@@ -420,8 +454,33 @@ export function VisualGuideOverlay() {
   async function handleClearAll() {
     clearAllTimers();
     setItems([]);
+    setWorkflow(null);
     await clearVisualAnnotations();
   }
+
+  async function handleAbortWorkflow() {
+    setWorkflow(null);
+    clearAllTimers();
+    setItems([]);
+    try {
+      await triggerInterrupt("user_cancel");
+      flashFeedback("گردش‌کار متوقف شد");
+    } catch (err) {
+      flashFeedback(`خطا در توقف: ${String(err)}`);
+    }
+  }
+
+  const workflowPercent = workflow
+    ? Math.min(
+        100,
+        Math.max(
+          0,
+          Math.round((workflow.step_index / Math.max(1, workflow.max_steps)) * 100),
+        ),
+      )
+    : 0;
+  const workflowText =
+    workflow?.action_label_fa || workflow?.message_fa || workflow?.goal || "";
 
   const scaledItems = useMemo(
     () =>
@@ -696,8 +755,37 @@ export function VisualGuideOverlay() {
         );
       })}
 
+      {workflow && (
+        <div className="vg-workflow-pill" role="status" aria-live="polite">
+          <div className="vg-workflow-pill__row">
+            <span className="vg-workflow-pill__dot" aria-hidden="true" />
+            <span className="vg-workflow-pill__text">
+              گام {toFaDigits(workflow.step_index)} از{" "}
+              {toFaDigits(workflow.max_steps)}
+              {workflowText ? `: ${workflowText}` : ""}
+            </span>
+            <button
+              type="button"
+              className="vg-workflow-pill__stop"
+              onClick={() => void handleAbortWorkflow()}
+            >
+              توقف فوری
+            </button>
+          </div>
+          <div className="vg-workflow-pill__bar" aria-hidden="true">
+            <div
+              className="vg-workflow-pill__fill"
+              style={{ width: `${workflowPercent}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       {feedback && (
-        <div className="vg-feedback-toast" role="status">
+        <div
+          className={`vg-feedback-toast ${workflow ? "vg-feedback-toast--below-workflow" : ""}`}
+          role="status"
+        >
           {feedback}
         </div>
       )}
@@ -740,6 +828,27 @@ export function VisualGuideOverlay() {
             }
           >
             Dry-Run پرخطر
+          </button>
+          <button
+            type="button"
+            className="chip"
+            onClick={() =>
+              setWorkflow((prev) =>
+                prev
+                  ? null
+                  : {
+                      workflow_id: "wf-vg-preview",
+                      goal: "تغییر تنظیمات شبکه",
+                      step_index: 2,
+                      max_steps: 8,
+                      phase: "executing",
+                      action_label_fa: "کلیک روی دکمه Wi-Fi",
+                      completed_steps: ["باز کردن تنظیمات"],
+                    },
+              )
+            }
+          >
+            نوار گام‌ها
           </button>
           <button
             type="button"

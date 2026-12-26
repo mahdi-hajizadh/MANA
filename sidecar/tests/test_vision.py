@@ -25,9 +25,11 @@ from mana_sidecar.vision import (  # noqa: E402
     VisionEngine,
     VisualAnnotationSpec,
     classify_risk,
+    compute_screen_fingerprint,
     downscale_screenshot_b64,
     extract_json_object,
     format_ui_tree,
+    format_workflow_history,
     is_visual_guide_question,
 )
 
@@ -385,3 +387,110 @@ def test_downscale_screenshot_b64_passthrough_and_resize() -> None:
     assert orig_size == (2000, 1000)
     assert new_size == (1000, 500)
     assert resized_b64 != big_b64
+
+
+def test_v1_2_vision_config_roundtrip_and_clamping() -> None:
+    defaults = VisionConfig.from_dict({})
+    assert defaults.max_gui_steps == 8
+    assert defaults.step_delay_ms == 450
+    assert defaults.mouse_override_enabled is True
+    assert defaults.mouse_override_threshold_px == 45
+
+    d = defaults.to_dict()
+    assert d["max_gui_steps"] == 8
+    assert d["step_delay_ms"] == 450
+    assert d["mouse_override_enabled"] is True
+    assert d["mouse_override_threshold_px"] == 45
+
+    # Clamping checks
+    low = VisionConfig.from_dict(
+        {
+            "max_gui_steps": 0,
+            "step_delay_ms": -100,
+            "mouse_override_enabled": False,
+            "mouse_override_threshold_px": 2,
+        }
+    )
+    assert low.max_gui_steps == 1
+    assert low.step_delay_ms == 0
+    assert low.mouse_override_enabled is False
+    assert low.mouse_override_threshold_px == 10
+
+    high = VisionConfig.from_dict(
+        {
+            "max_gui_steps": 99,
+            "step_delay_ms": 99999,
+            "mouse_override_threshold_px": 9999,
+        }
+    )
+    assert high.max_gui_steps == 20
+    assert high.step_delay_ms == 5000
+    assert high.mouse_override_threshold_px == 500
+
+
+def test_v1_2_compute_screen_fingerprint_determinism_and_sensitivity() -> None:
+    tree1 = _sample_ui_tree()
+    fp1 = compute_screen_fingerprint(tree1, TINY_PNG_B64)
+    fp1_again = compute_screen_fingerprint(tree1, TINY_PNG_B64)
+    assert fp1 == fp1_again
+    assert isinstance(fp1, str) and len(fp1) == 16
+
+    # Changing element value or name alters fingerprint
+    tree2 = json.loads(json.dumps(tree1))
+    tree2["elements"][0]["name"] = "Submitted"
+    assert compute_screen_fingerprint(tree2, TINY_PNG_B64) != fp1
+
+    # Changing screenshot alters fingerprint
+    assert compute_screen_fingerprint(tree1, TINY_PNG_B64 + "AAAA") != fp1
+
+    # Empty / None inputs work cleanly
+    assert compute_screen_fingerprint(None, None) == compute_screen_fingerprint({}, "")
+
+
+def test_v1_2_plan_gui_action_formats_history_and_done_signal() -> None:
+    captured_prompts: list[str] = []
+
+    def _fake_opener(req, timeout=0):
+        body = json.loads(req.data.decode("utf-8"))
+        captured_prompts.append(body["messages"][1]["content"])
+        reply = {
+            "action": "done",
+            "label_fa": "وای‌فای خاموش شد.",
+            "risk_level": "low",
+            "confidence": 0.98,
+        }
+        return _FakeResponse(json.dumps({"message": {"content": json.dumps(reply, ensure_ascii=False)}}).encode())
+
+    history = [
+        {
+            "step_index": 1,
+            "action": "click",
+            "label_fa": "کلیک روی تب شبکه",
+            "coords": (120, 240),
+            "result": "ok",
+        },
+        {
+            "step_index": 2,
+            "action": "click",
+            "label_fa": "خاموش کردن کلید وای‌فای",
+            "coords": (600, 180),
+            "result": "ok",
+        },
+    ]
+    formatted = format_workflow_history(history)
+    assert "1. [click] کلیک روی تب شبکه @(120,240) -> ok" in formatted
+    assert "2. [click] خاموش کردن کلید وای‌فای @(600,180) -> ok" in formatted
+
+    engine = VisionEngine(VisionConfig(provider="ollama", dry_run_gui_actions=False), opener=_fake_opener)
+    plan = engine.plan_gui_action(
+        "برو تو تنظیمات و وای‌فای رو خاموش کن",
+        screenshot_b64=TINY_PNG_B64,
+        ui_tree=_sample_ui_tree(),
+        history=history,
+    )
+    assert plan.action == "done"
+    assert plan.label_fa == "وای‌فای خاموش شد."
+    assert len(captured_prompts) == 1
+    assert "تاریخچهٔ مراحل قبلی:" in captured_prompts[0]
+    assert "1. [click] کلیک روی تب شبکه @(120,240) -> ok" in captured_prompts[0]
+    assert "2. [click] خاموش کردن کلید وای‌فای @(600,180) -> ok" in captured_prompts[0]

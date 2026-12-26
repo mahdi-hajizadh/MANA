@@ -1,14 +1,45 @@
 use mana_platform::{
-    ClickKind, MediaAction, MouseButton, PlatformError, PowerAction, SystemBackend, UserFolder,
-    WindowAction,
+    ClickKind, CursorPosition, MediaAction, MouseButton, MouseOverrideGuard, PlatformError,
+    PowerAction, SystemBackend, UserFolder, WindowAction,
 };
 use mana_protocol::{error_codes, is_sensitive_tool, ToolCallParams, ToolResultPayload};
 use serde_json::{json, Value};
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
+
+/// Monotonic millisecond timestamp shared by host cursor recording and override polling.
+pub fn input_guard_now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let start = START.get_or_init(Instant::now);
+    start.elapsed().as_millis() as u64
+}
+
+fn record_agent_move(
+    mouse_override: Option<&Arc<Mutex<MouseOverrideGuard>>>,
+    x: i32,
+    y: i32,
+) {
+    if let Some(guard) = mouse_override {
+        if let Ok(mut g) = guard.lock() {
+            g.record_agent_move(CursorPosition { x, y }, input_guard_now_ms());
+        }
+    }
+}
 
 /// Routes JSON-RPC `tool_call` requests to [`SystemBackend`] while strictly
 /// enforcing confirmation guards on all sensitive actions.
 pub fn dispatch_tool(backend: &dyn SystemBackend, call: &ToolCallParams) -> ToolResultPayload {
+    dispatch_tool_with_guard(backend, call, None)
+}
+
+/// Same as [`dispatch_tool`], notifying `mouse_override` right before agent-initiated
+/// pointer moves (`click_at` / `scroll_at`) so self-moves never trigger a false override.
+pub fn dispatch_tool_with_guard(
+    backend: &dyn SystemBackend,
+    call: &ToolCallParams,
+    mouse_override: Option<&Arc<Mutex<MouseOverrideGuard>>>,
+) -> ToolResultPayload {
     let tool = call.tool.trim();
 
     if is_sensitive_tool(tool) && !call.confirmed {
@@ -21,7 +52,7 @@ pub fn dispatch_tool(backend: &dyn SystemBackend, call: &ToolCallParams) -> Tool
         };
     }
 
-    match execute_inner(backend, tool, &call.args, call.confirmed) {
+    match execute_inner(backend, tool, &call.args, call.confirmed, mouse_override) {
         Ok((message_fa, data)) => ToolResultPayload {
             call_id: call.call_id.clone(),
             ok: true,
@@ -199,6 +230,7 @@ fn execute_inner(
     tool: &str,
     args: &Value,
     confirmed: bool,
+    mouse_override: Option<&Arc<Mutex<MouseOverrideGuard>>>,
 ) -> Result<(String, Option<Value>), PlatformError> {
     match tool {
         // Audio volume
@@ -489,7 +521,9 @@ fn execute_inner(
                 })?,
                 None => ClickKind::Single,
             };
+            record_agent_move(mouse_override, x, y);
             backend.click_at(x, y, button, kind, confirmed)?;
+            record_agent_move(mouse_override, x, y);
             Ok((
                 format!("کلیک در مختصات ({x}, {y}) انجام شد."),
                 Some(json!({
@@ -508,7 +542,9 @@ fn execute_inner(
                 .ok_or_else(|| PlatformError::InvalidInput("مقدار y لازم است".into()))?;
             let delta_x = arg_i32(args, &["delta_x"])?.unwrap_or(0);
             let delta_y = arg_i32(args, &["delta_y"])?.unwrap_or(0);
+            record_agent_move(mouse_override, x, y);
             backend.scroll_at(x, y, delta_x, delta_y)?;
+            record_agent_move(mouse_override, x, y);
             Ok((
                 format!("اسکرول در ({x}, {y}) انجام شد."),
                 Some(json!({
@@ -808,6 +844,88 @@ mod tests {
         assert_eq!(
             map_platform_error(&PlatformError::InvalidInput("bad".into())),
             error_codes::INVALID_PARAMS
+        );
+    }
+
+    #[test]
+    fn click_at_records_agent_move_only_when_allowed() {
+        use mana_platform::MouseOverrideConfig;
+
+        let backend = MockBackend::new();
+        let guard = Arc::new(Mutex::new(MouseOverrideGuard::new(
+            MouseOverrideConfig::default(),
+        )));
+        guard
+            .lock()
+            .unwrap()
+            .begin_workflow(CursorPosition { x: 10, y: 10 });
+
+        // Unconfirmed click must NOT update expected cursor position.
+        let blocked = dispatch_tool_with_guard(
+            &backend,
+            &call("click_at", json!({ "x": 600, "y": 400 }), false),
+            Some(&guard),
+        );
+        assert!(!blocked.ok);
+        // Polling far from initial (10, 10) still triggers because blocked click did not move agent.
+        let ev = guard
+            .lock()
+            .unwrap()
+            .check_cursor(CursorPosition { x: 600, y: 400 }, input_guard_now_ms() + 1_000);
+        assert!(ev.is_some());
+
+        // Re-arm and execute confirmed click_at; guard must NOT fire at the agent's target.
+        guard
+            .lock()
+            .unwrap()
+            .begin_workflow(CursorPosition { x: 10, y: 10 });
+        let ok = dispatch_tool_with_guard(
+            &backend,
+            &call("click_at", json!({ "x": 600, "y": 400 }), true),
+            Some(&guard),
+        );
+        assert!(ok.ok, "confirmed click_at failed: {}", ok.message_fa);
+        let ev_after = guard
+            .lock()
+            .unwrap()
+            .check_cursor(CursorPosition { x: 600, y: 400 }, input_guard_now_ms());
+        assert!(
+            ev_after.is_none(),
+            "agent click_at must never self-trigger mouse override"
+        );
+    }
+
+    #[test]
+    fn scroll_at_records_agent_move_on_active_guard() {
+        use mana_platform::MouseOverrideConfig;
+
+        let backend = MockBackend::new();
+        let guard = Arc::new(Mutex::new(MouseOverrideGuard::new(
+            MouseOverrideConfig::default(),
+        )));
+        guard
+            .lock()
+            .unwrap()
+            .begin_workflow(CursorPosition { x: 20, y: 20 });
+
+        let ok = dispatch_tool_with_guard(
+            &backend,
+            &call(
+                "scroll_at",
+                json!({ "x": 500, "y": 350, "delta_x": 0, "delta_y": -3 }),
+                false,
+            ),
+            Some(&guard),
+        );
+        assert!(ok.ok, "scroll_at failed: {}", ok.message_fa);
+
+        let ev_after = guard
+            .lock()
+            .unwrap()
+            .check_cursor(CursorPosition { x: 500, y: 350 }, input_guard_now_ms());
+        assert!(
+            ev_after.is_none(),
+            "agent scroll_at must never self-trigger mouse override"
         );
     }
 }

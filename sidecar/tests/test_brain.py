@@ -13,7 +13,7 @@ SIDECAR_DIR = Path(__file__).resolve().parents[1]
 if str(SIDECAR_DIR) not in sys.path:
     sys.path.insert(0, str(SIDECAR_DIR))
 
-from mana_sidecar.brain import ManaBrain  # noqa: E402
+from mana_sidecar.brain import ManaBrain, is_multi_step_gui_goal  # noqa: E402
 from mana_sidecar.llm import LlmResponse, LlmToolCall, MockLlmProvider  # noqa: E402
 from mana_sidecar.mcp_client import McpCallResult, McpManager, McpServerConfig, McpToolInfo  # noqa: E402
 from mana_sidecar.protocol import SENSITIVE_TOOLS, ToolResult  # noqa: E402
@@ -497,3 +497,419 @@ def test_mcp_tool_schema_merge_confirmation_gate_and_cancel_event(tmp_path: Path
         {"title": "Test bug"},
         cancel_event=ev,
     )
+
+
+def test_v1_2_is_multi_step_gui_goal_keeps_native_tools_first_class() -> None:
+    # Multi-step goals
+    assert is_multi_step_gui_goal("برو تو تنظیمات و وای‌فای رو خاموش کن")
+    assert is_multi_step_gui_goal("تنظیمات شبکه رو باز کن و وای‌فای رو خاموش کن")
+    assert is_multi_step_gui_goal("مراحل ثبت سفارش رو انجام بده")
+    assert is_multi_step_gui_goal("خودت فرم رو پر کن")
+    assert is_multi_step_gui_goal("روی دکمه منو کلیک کن و بعد روی ذخیره کلیک کن")
+
+    # Single-step native commands & chat must NOT be hijacked
+    assert not is_multi_step_gui_goal("تنظیمات رو باز کن")
+    assert not is_multi_step_gui_goal("تنظیمات وای فای رو باز کن")
+    assert not is_multi_step_gui_goal("صدا رو بذار روی ۵۰")
+    assert not is_multi_step_gui_goal("کروم رو ببند")
+    assert not is_multi_step_gui_goal("روی دکمه ارسال کلیک کن")
+    assert not is_multi_step_gui_goal("برو تو سایت یوتیوب")
+    assert not is_multi_step_gui_goal("سلام و چطوری")
+
+
+def test_v1_2_gui_workflow_completes_in_3_steps_with_progress_and_cursor_highlight(tmp_path: Path) -> None:
+    executed: list[tuple[str, dict, bool]] = []
+    progress_events: list[dict] = []
+    annotations: list[tuple[str, list]] = []
+    step_counter = {"n": 0}
+
+    def _exec(tool: str, args: dict, confirmed: bool) -> ToolResult:
+        executed.append((tool, dict(args), confirmed))
+        if tool == "inspect_ui_tree":
+            return ToolResult(
+                call_id="tc-ui",
+                ok=True,
+                message_fa="ok",
+                data={
+                    "app_name": "Settings",
+                    "window_title": f"Screen-{step_counter['n']}",
+                    "screen_width": 1280,
+                    "screen_height": 720,
+                    "elements": [
+                        {
+                            "name": f"Btn-{step_counter['n']}",
+                            "role": "button",
+                            "bounds": {"x": 100, "y": 100, "width": 80, "height": 40},
+                        }
+                    ],
+                },
+            )
+        if tool == "capture_screen":
+            return ToolResult(call_id="tc-cap", ok=False, message_fa="skip")
+        step_counter["n"] += 1
+        return ToolResult(call_id="tc-act", ok=True, message_fa="انجام شد.")
+
+    fake_vision = MagicMock(spec=VisionEngine)
+    fake_vision.config = VisionConfig(
+        enabled=True,
+        dry_run_gui_actions=False,
+        max_gui_steps=6,
+        step_delay_ms=0,
+    )
+    fake_vision.plan_gui_action.side_effect = [
+        GuiActionPlan(
+            action="click",
+            x=140,
+            y=120,
+            bounds={"x": 100, "y": 100, "width": 80, "height": 40},
+            label_fa="کلیک روی بخش شبکه",
+            risk_level="low",
+            confidence=0.95,
+        ),
+        GuiActionPlan(
+            action="click",
+            x=400,
+            y=220,
+            bounds={"x": 360, "y": 200, "width": 80, "height": 40},
+            label_fa="خاموش کردن وای‌فای",
+            risk_level="low",
+            confidence=0.96,
+        ),
+        GuiActionPlan(
+            action="done",
+            label_fa="وای‌فای با موفقیت خاموش شد.",
+            risk_level="low",
+            confidence=0.99,
+        ),
+    ]
+
+    brain = ManaBrain(
+        execute_tool=_exec,
+        vision=fake_vision,
+        on_visual_annotation=lambda op, items, *_rest: annotations.append((op, items)),
+        on_gui_workflow_progress=lambda payload: progress_events.append(payload),
+        base_home=tmp_path,
+    )
+
+    br = brain.process("تنظیمات شبکه رو باز کن و وای‌فای رو خاموش کن")
+    assert br.intent == "action"
+    assert br.awaiting_confirm is False
+    assert "وای‌فای با موفقیت خاموش شد." in br.reply
+
+    # Two low-risk clicks executed with confirmed=True (matching fail-closed Rust gate)
+    click_calls = [(t, a, c) for t, a, c in executed if t == "click_at"]
+    assert len(click_calls) == 2
+    assert click_calls[0] == ("click_at", {"x": 140, "y": 120, "button": "left", "kind": "single"}, True)
+    assert click_calls[1] == ("click_at", {"x": 400, "y": 220, "button": "left", "kind": "single"}, True)
+
+    # Brief cursor_target highlight shown before each low-risk action, cleared at end
+    show_anns = [items[0] for op, items in annotations if op == "show" and items]
+    assert len(show_anns) == 2
+    assert all(a["kind"] == "cursor_target" and a["duration_ms"] == 800 for a in show_anns)
+    assert annotations[-1][0] == "clear"
+
+    # Progress phase sequence verified
+    phases = [ev["phase"] for ev in progress_events]
+    assert phases == [
+        "observing",
+        "planning",
+        "executing",
+        "observing",
+        "planning",
+        "executing",
+        "observing",
+        "planning",
+        "done",
+    ]
+    assert len({ev["workflow_id"] for ev in progress_events}) == 1
+    assert progress_events[-1]["step_index"] == 3
+    assert progress_events[-1]["max_steps"] == 6
+    assert progress_events[-1]["completed_steps"] == ["کلیک روی بخش شبکه", "خاموش کردن وای‌فای"]
+
+
+def test_v1_2_gui_workflow_dry_run_deny_aborts_with_zero_clicks(tmp_path: Path) -> None:
+    executed: list[tuple[str, dict, bool]] = []
+    confirms: list[tuple[str, str, dict, str, str]] = []
+    annotations: list[tuple[str, list]] = []
+    progress_events: list[dict] = []
+
+    def _exec(tool: str, args: dict, confirmed: bool) -> ToolResult:
+        executed.append((tool, dict(args), confirmed))
+        if tool == "inspect_ui_tree":
+            return ToolResult(
+                call_id="tc-ui",
+                ok=True,
+                message_fa="ok",
+                data={"screen_width": 1280, "screen_height": 720, "elements": []},
+            )
+        return ToolResult(call_id="tc-act", ok=True, message_fa="انجام شد.")
+
+    fake_vision = MagicMock(spec=VisionEngine)
+    fake_vision.config = VisionConfig(enabled=True, dry_run_gui_actions=True, max_gui_steps=5, step_delay_ms=0)
+    fake_vision.plan_gui_action.return_value = GuiActionPlan(
+        action="click",
+        x=640,
+        y=360,
+        bounds={"x": 600, "y": 340, "width": 80, "height": 40},
+        label_fa="کلیک روی دکمه ارسال",
+        risk_level="high",
+        confidence=0.95,
+    )
+
+    brain = ManaBrain(
+        execute_tool=_exec,
+        vision=fake_vision,
+        on_confirm_request=lambda cid, tool, args, summary, prompt: confirms.append(
+            (cid, tool, args, summary, prompt)
+        ),
+        on_visual_annotation=lambda op, items, *_rest: annotations.append((op, items)),
+        on_gui_workflow_progress=lambda payload: progress_events.append(payload),
+        base_home=tmp_path,
+    )
+
+    r1 = brain.run_tool("run_gui_workflow", {"goal": "فرم رو ارسال کن", "max_steps": 4})
+    assert r1.awaiting_confirm is True
+    assert not any(t == "click_at" for t, _, _ in executed)
+    assert len(confirms) == 1
+    cid = confirms[0][0]
+    assert annotations[-1][0] == "show"
+    assert annotations[-1][1][0]["kind"] == "dry_run_click"
+    assert annotations[-1][1][0]["request_id"] == cid
+    assert progress_events[-1]["phase"] == "waiting_confirm"
+    assert progress_events[-1]["action_label_fa"] == "کلیک روی دکمه ارسال"
+
+    # Deny aborts workflow cleanly with ZERO clicks
+    r_no = brain.handle_confirm_response(cid, False)
+    assert r_no.intent == "confirm_no"
+    assert not any(t == "click_at" for t, _, _ in executed)
+    assert any(op == "clear" for op, _ in annotations)
+    assert progress_events[-1]["phase"] == "cancelled"
+    assert len([ev for ev in progress_events if ev["phase"] == "cancelled"]) == 1
+
+
+def test_v1_2_gui_workflow_high_risk_approve_resumes_and_completes(tmp_path: Path) -> None:
+    executed: list[tuple[str, dict, bool]] = []
+    confirms: list[tuple[str, str]] = []
+    progress_events: list[dict] = []
+    screen_state = {"step": 0}
+
+    def _exec(tool: str, args: dict, confirmed: bool) -> ToolResult:
+        executed.append((tool, dict(args), confirmed))
+        if tool == "inspect_ui_tree":
+            return ToolResult(
+                call_id="tc-ui",
+                ok=True,
+                message_fa="ok",
+                data={
+                    "window_title": f"Step-{screen_state['step']}",
+                    "screen_width": 1280,
+                    "screen_height": 720,
+                    "elements": [],
+                },
+            )
+        screen_state["step"] += 1
+        return ToolResult(call_id="tc-act", ok=True, message_fa="کلیک انجام شد.")
+
+    fake_vision = MagicMock(spec=VisionEngine)
+    fake_vision.config = VisionConfig(enabled=True, dry_run_gui_actions=False, max_gui_steps=5, step_delay_ms=0)
+    fake_vision.plan_gui_action.side_effect = [
+        GuiActionPlan(
+            action="click",
+            x=500,
+            y=400,
+            label_fa="کلیک روی حذف پیام",
+            risk_level="high",
+            confidence=0.92,
+        ),
+        GuiActionPlan(
+            action="done",
+            label_fa="پیام حذف شد.",
+            risk_level="low",
+            confidence=0.99,
+        ),
+    ]
+
+    brain = ManaBrain(
+        execute_tool=_exec,
+        vision=fake_vision,
+        on_confirm_request=lambda cid, tool, *_rest: confirms.append((cid, tool)),
+        on_gui_workflow_progress=lambda payload: progress_events.append(payload),
+        base_home=tmp_path,
+    )
+
+    r1 = brain.run_tool("run_gui_workflow", {"goal": "پیام رو حذف کن"})
+    assert r1.awaiting_confirm is True
+    assert not any(t == "click_at" for t, _, _ in executed)
+
+    r2 = brain.handle_confirm_response(confirms[0][0], True)
+    assert r2.intent == "confirm_yes"
+    assert "پیام حذف شد." in r2.reply
+    clicks = [(t, a, c) for t, a, c in executed if t == "click_at"]
+    assert len(clicks) == 1
+    assert clicks[0][2] is True
+    phases = [ev["phase"] for ev in progress_events]
+    assert phases == [
+        "observing",
+        "planning",
+        "waiting_confirm",
+        "executing",
+        "observing",
+        "planning",
+        "done",
+    ]
+
+
+def test_v1_2_gui_workflow_stuck_detection_stops_loop(tmp_path: Path) -> None:
+    executed: list[tuple[str, dict, bool]] = []
+    progress_events: list[dict] = []
+    annotations: list[str] = []
+
+    def _exec(tool: str, args: dict, confirmed: bool) -> ToolResult:
+        executed.append((tool, dict(args), confirmed))
+        if tool == "inspect_ui_tree":
+            return ToolResult(
+                call_id="tc-ui",
+                ok=True,
+                message_fa="ok",
+                data={
+                    "window_title": "Static Window",
+                    "screen_width": 1280,
+                    "screen_height": 720,
+                    "elements": [{"name": "OK", "role": "button", "bounds": {"x": 100, "y": 100, "width": 50, "height": 30}}],
+                },
+            )
+        return ToolResult(call_id="tc-act", ok=True, message_fa="ok")
+
+    fake_vision = MagicMock(spec=VisionEngine)
+    fake_vision.config = VisionConfig(enabled=True, dry_run_gui_actions=False, max_gui_steps=8, step_delay_ms=0)
+    fake_vision.plan_gui_action.return_value = GuiActionPlan(
+        action="click",
+        x=125,
+        y=115,
+        label_fa="کلیک روی OK",
+        risk_level="low",
+        confidence=0.9,
+    )
+
+    brain = ManaBrain(
+        execute_tool=_exec,
+        vision=fake_vision,
+        on_visual_annotation=lambda op, *_rest: annotations.append(op),
+        on_gui_workflow_progress=lambda payload: progress_events.append(payload),
+        base_home=tmp_path,
+    )
+
+    br = brain.run_tool("run_gui_workflow", {"goal": "روی دکمه بعدی برو"})
+    assert br.intent == "action"
+    assert "تغییر نکرد" in br.reply
+    # Executes step 1, notices identical (fingerprint, action) on step 2, stops without clicking twice!
+    assert len([t for t, _, _ in executed if t == "click_at"]) == 1
+    assert progress_events[-1]["phase"] == "stuck"
+    assert annotations[-1] == "clear"
+
+
+def test_v1_2_gui_workflow_max_steps_exhaustion_and_clamping(tmp_path: Path) -> None:
+    progress_events: list[dict] = []
+    step_n = {"n": 0}
+
+    def _exec(tool: str, args: dict, confirmed: bool) -> ToolResult:
+        if tool == "inspect_ui_tree":
+            return ToolResult(
+                call_id="tc-ui",
+                ok=True,
+                message_fa="ok",
+                data={"window_title": f"Page-{step_n['n']}", "screen_width": 1280, "screen_height": 720, "elements": []},
+            )
+        step_n["n"] += 1
+        return ToolResult(call_id="tc-act", ok=True, message_fa="ok")
+
+    fake_vision = MagicMock(spec=VisionEngine)
+    fake_vision.config = VisionConfig(enabled=True, dry_run_gui_actions=False, max_gui_steps=3, step_delay_ms=0)
+    fake_vision.plan_gui_action.side_effect = [
+        GuiActionPlan(action="click", x=100 + i * 20, y=100, label_fa=f"گام {i + 1}", risk_level="low")
+        for i in range(10)
+    ]
+
+    brain = ManaBrain(
+        execute_tool=_exec,
+        vision=fake_vision,
+        on_gui_workflow_progress=lambda payload: progress_events.append(payload),
+        base_home=tmp_path,
+    )
+
+    # Requesting max_steps=50 MUST be clamped to config.max_gui_steps=3
+    br = brain.run_tool("run_gui_workflow", {"goal": "انجام کار طولانی", "max_steps": 50})
+    assert "3" in br.reply
+    assert progress_events[-1]["phase"] == "stuck"
+    assert progress_events[-1]["max_steps"] == 3
+    assert len(progress_events[-1]["completed_steps"]) == 3
+
+
+def test_v1_2_gui_workflow_aborts_immediately_during_step_delay(tmp_path: Path) -> None:
+    import time
+
+    progress_events: list[dict] = []
+    annotations: list[str] = []
+    executing_reached = threading.Event()
+
+    def _exec(tool: str, args: dict, confirmed: bool) -> ToolResult:
+        if tool == "inspect_ui_tree":
+            return ToolResult(
+                call_id="tc-ui",
+                ok=True,
+                message_fa="ok",
+                data={"window_title": "DelayTest", "screen_width": 1280, "screen_height": 720, "elements": []},
+            )
+        return ToolResult(call_id="tc-act", ok=True, message_fa="ok")
+
+    def _on_progress(payload: dict) -> None:
+        progress_events.append(payload)
+        if payload["phase"] == "executing":
+            executing_reached.set()
+
+    fake_vision = MagicMock(spec=VisionEngine)
+    fake_vision.config = VisionConfig(
+        enabled=True,
+        dry_run_gui_actions=False,
+        max_gui_steps=5,
+        step_delay_ms=5000,  # Long delay — abort must interrupt promptly!
+    )
+    fake_vision.plan_gui_action.return_value = GuiActionPlan(
+        action="click",
+        x=200,
+        y=200,
+        label_fa="کلیک اولیه",
+        risk_level="low",
+    )
+
+    brain = ManaBrain(
+        execute_tool=_exec,
+        vision=fake_vision,
+        on_visual_annotation=lambda op, *_rest: annotations.append(op),
+        on_gui_workflow_progress=_on_progress,
+        base_home=tmp_path,
+    )
+
+    cancel_ev = threading.Event()
+    result_holder: list = []
+    worker = threading.Thread(
+        target=lambda: result_holder.append(
+            brain.run_tool("run_gui_workflow", {"goal": "کار با تاخیر"}, cancel_event=cancel_ev)
+        )
+    )
+    t0 = time.monotonic()
+    worker.start()
+    assert executing_reached.wait(timeout=2.0)
+    time.sleep(0.05)
+    cancel_ev.set()
+    brain.cancel_active_workflow(reason="mouse_override", clear_annotations=True)
+    worker.join(timeout=2.0)
+    elapsed = time.monotonic() - t0
+
+    assert not worker.is_alive()
+    assert elapsed < 1.5
+    assert result_holder[0].intent == "cancelled"
+    cancelled_events = [ev for ev in progress_events if ev["phase"] == "cancelled"]
+    assert len(cancelled_events) == 1
+    assert "کنترل ماوس به کاربر بازگردانده شد" in (cancelled_events[0]["message_fa"] or "")
+    assert annotations[-1] == "clear"

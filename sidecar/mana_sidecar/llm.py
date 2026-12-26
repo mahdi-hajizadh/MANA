@@ -411,6 +411,27 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    # v1.2 autonomous multi-step GUI workflow tool
+    {
+        "type": "function",
+        "function": {
+            "name": "run_gui_workflow",
+            "description": "On-demand only when no single native OS tool covers a multi-step GUI task: execute a bounded autonomous Plan -> Act -> Observe -> Verify GUI workflow on screen.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "goal": {"type": "string", "description": "Multi-step GUI task goal in Persian or English"},
+                    "max_steps": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "Optional maximum number of workflow steps (clamped to VisionConfig.max_gui_steps)",
+                    },
+                },
+                "required": ["goal"],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {

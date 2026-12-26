@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::Read;
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Metadata describing an available audio capture device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +31,84 @@ pub trait AudioSource: Send {
 
     /// Human-readable device or source name.
     fn device_name(&self) -> &str;
+
+    /// Optional cooperative abort handle allowing another thread to unblock a pending
+    /// [`Self::next_frame`] call during runtime shutdown.
+    fn stop_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        None
+    }
+}
+
+impl AudioSource for Box<dyn AudioSource> {
+    fn next_frame(&mut self) -> Result<Option<Vec<i16>>, AudioError> {
+        (**self).next_frame()
+    }
+
+    fn sample_rate(&self) -> u32 {
+        (**self).sample_rate()
+    }
+
+    fn device_name(&self) -> &str {
+        (**self).device_name()
+    }
+
+    fn stop_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        (**self).stop_handle()
+    }
+}
+
+/// Opens the best available live microphone capture source for the current platform.
+///
+/// Selection order:
+/// 1. Native `cpal` capture (when compiled with `--features cpal-capture`).
+/// 2. On Unix: PipeWire (`pw-record`), PulseAudio (`parec`), then ALSA (`arecord`).
+/// 3. Returns a typed [`AudioError`] if no capture backend or device is available.
+///
+/// Returns `(source, backend_name)` where `backend_name` is a human-readable identifier
+/// such as `"cpal"`, `"pipewire (pw-record)"`, `"pulseaudio (parec)"`, or `"alsa (arecord)"`.
+pub fn open_default_capture_source(
+    device_name: Option<&str>,
+) -> Result<(Box<dyn AudioSource>, String), AudioError> {
+    #[cfg(feature = "cpal-capture")]
+    let cpal_err = match CpalAudioSource::open(device_name, 32) {
+        Ok(src) => return Ok((Box::new(src), "cpal".to_string())),
+        Err(err) => Some(err),
+    };
+
+    #[cfg(unix)]
+    {
+        match SubprocessAudioSource::start(
+            CaptureBackend::Auto,
+            device_name,
+            SAMPLE_RATE,
+            FRAME_SAMPLES,
+        ) {
+            Ok(src) => {
+                let backend = src.backend_label().to_string();
+                Ok((Box::new(src), backend))
+            }
+            Err(sub_err) => {
+                #[cfg(feature = "cpal-capture")]
+                if let Some(cpal_err) = cpal_err {
+                    return Err(AudioError::Capture(format!(
+                        "cpal failed ({cpal_err}); subprocess fallback failed ({sub_err})"
+                    )));
+                }
+                Err(sub_err)
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        #[cfg(feature = "cpal-capture")]
+        if let Some(cpal_err) = cpal_err {
+            return Err(cpal_err);
+        }
+        Err(AudioError::Unsupported(
+            "no live audio capture backend available (enable `cpal-capture` feature)".to_string(),
+        ))
+    }
 }
 
 /// Lists available microphone input devices.
@@ -315,26 +395,43 @@ pub fn noise_frame(len: usize, amplitude: i16, seed: u64) -> Vec<i16> {
 /// Capture backend choice for [`SubprocessAudioSource`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureBackend {
-    /// Try `pw-record` first, then fall back to `arecord`.
+    /// Try `pw-record`, then `parec`, then fall back to `arecord`.
     Auto,
     /// PipeWire `pw-record`.
     PwRecord,
+    /// PulseAudio `parec`.
+    Parec,
     /// ALSA `arecord`.
     Arecord,
 }
 
-/// Low-overhead Linux fallback capturing raw 16 kHz mono `s16le` PCM via `pw-record` or `arecord`.
+impl CaptureBackend {
+    /// Human-readable backend identifier reported in runtime status.
+    pub fn label(self) -> &'static str {
+        match self {
+            CaptureBackend::Auto => "auto",
+            CaptureBackend::PwRecord => "pipewire (pw-record)",
+            CaptureBackend::Parec => "pulseaudio (parec)",
+            CaptureBackend::Arecord => "alsa (arecord)",
+        }
+    }
+}
+
+/// Low-overhead Linux fallback capturing raw 16 kHz mono `s16le` PCM via `pw-record`, `parec`,
+/// or `arecord`.
 pub struct SubprocessAudioSource {
-    child: Child,
+    child: Arc<Mutex<Option<Child>>>,
     stdout: ChildStdout,
     sample_rate: u32,
     frame_samples: usize,
+    backend: CaptureBackend,
     device_name: String,
     read_buf: Vec<u8>,
 }
 
 impl SubprocessAudioSource {
-    /// Starts a capture subprocess using the requested backend (`Auto` tries `pw-record` then `arecord`).
+    /// Starts a capture subprocess using the requested backend (`Auto` tries `pw-record`,
+    /// `parec`, then `arecord`).
     pub fn start(
         backend: CaptureBackend,
         device: Option<&str>,
@@ -348,8 +445,13 @@ impl SubprocessAudioSource {
         }
 
         let candidates: &[CaptureBackend] = match backend {
-            CaptureBackend::Auto => &[CaptureBackend::PwRecord, CaptureBackend::Arecord],
+            CaptureBackend::Auto => &[
+                CaptureBackend::PwRecord,
+                CaptureBackend::Parec,
+                CaptureBackend::Arecord,
+            ],
             CaptureBackend::PwRecord => &[CaptureBackend::PwRecord],
+            CaptureBackend::Parec => &[CaptureBackend::Parec],
             CaptureBackend::Arecord => &[CaptureBackend::Arecord],
         };
 
@@ -366,10 +468,11 @@ impl SubprocessAudioSource {
                         continue;
                     };
                     return Ok(Self {
-                        child,
+                        child: Arc::new(Mutex::new(Some(child))),
                         stdout,
                         sample_rate,
                         frame_samples,
+                        backend: candidate,
                         device_name: label,
                         read_buf: vec![0u8; frame_samples * 2],
                     });
@@ -388,10 +491,27 @@ impl SubprocessAudioSource {
         Self::start(CaptureBackend::Auto, None, SAMPLE_RATE, FRAME_SAMPLES)
     }
 
+    /// Resolved capture backend enum variant.
+    pub fn backend(&self) -> CaptureBackend {
+        self.backend
+    }
+
+    /// Human-readable backend name (e.g. `"pipewire (pw-record)"`).
+    pub fn backend_label(&self) -> &'static str {
+        self.backend.label()
+    }
+
     /// Terminates the underlying capture subprocess cleanly.
     pub fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(mut child) = self
+            .child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -436,6 +556,19 @@ impl AudioSource for SubprocessAudioSource {
     fn device_name(&self) -> &str {
         &self.device_name
     }
+
+    fn stop_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        let child = Arc::clone(&self.child);
+        Some(Arc::new(move || {
+            if let Some(proc) = child
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_mut()
+            {
+                let _ = proc.kill();
+            }
+        }))
+    }
 }
 
 fn spawn_capture_process(
@@ -462,6 +595,19 @@ fn spawn_capture_process(
             c.arg("-");
             c
         }
+        CaptureBackend::Parec => {
+            let mut c = Command::new("parec");
+            c.args([
+                "--format=s16le",
+                &format!("--rate={rate_str}"),
+                "--channels=1",
+                "--raw",
+            ]);
+            if let Some(dev) = device {
+                c.arg(format!("--device={dev}"));
+            }
+            c
+        }
         CaptureBackend::Arecord => {
             let mut c = Command::new("arecord");
             c.args(["-q", "-f", "S16_LE", "-r", &rate_str, "-c", "1", "-t", "raw"]);
@@ -476,16 +622,26 @@ fn spawn_capture_process(
 
     let tool_name = match backend {
         CaptureBackend::PwRecord => "pw-record",
+        CaptureBackend::Parec => "parec",
         CaptureBackend::Arecord => "arecord",
         CaptureBackend::Auto => "auto",
     };
 
-    let child = cmd
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|err| AudioError::Capture(format!("failed to spawn {tool_name}: {err}")))?;
+
+    // Allow the subprocess a brief moment to fail fast (e.g. no running daemon or bad device)
+    // so `CaptureBackend::Auto` can cleanly fall through to the next backend.
+    std::thread::sleep(Duration::from_millis(40));
+    if let Ok(Some(status)) = child.try_wait() {
+        return Err(AudioError::Capture(format!(
+            "{tool_name} exited immediately with status {status}"
+        )));
+    }
 
     let label = match device {
         Some(dev) => format!("{tool_name}:{dev}"),
@@ -617,18 +773,26 @@ impl AudioSource for CpalAudioSource {
     fn next_frame(&mut self) -> Result<Option<Vec<i16>>, AudioError> {
         use std::sync::mpsc::RecvTimeoutError;
 
-        match self.rx.recv_timeout(self.recv_timeout) {
-            Ok(frame) => Ok(Some(frame)),
-            Err(RecvTimeoutError::Timeout) => {
-                if self.stop_flag.load(std::sync::atomic::Ordering::Acquire) {
-                    Ok(None)
-                } else {
-                    Err(AudioError::Capture(
-                        "timed out waiting for microphone frame".to_string(),
-                    ))
-                }
+        let step = Duration::from_millis(50);
+        let mut waited = Duration::ZERO;
+        loop {
+            if self.stop_flag.load(std::sync::atomic::Ordering::Acquire) {
+                return Ok(None);
             }
-            Err(RecvTimeoutError::Disconnected) => Ok(None),
+            let remaining = self.recv_timeout.saturating_sub(waited);
+            let wait = remaining.min(step);
+            if wait.is_zero() {
+                return Err(AudioError::Capture(
+                    "timed out waiting for microphone frame".to_string(),
+                ));
+            }
+            match self.rx.recv_timeout(wait) {
+                Ok(frame) => return Ok(Some(frame)),
+                Err(RecvTimeoutError::Timeout) => {
+                    waited = waited.saturating_add(wait);
+                }
+                Err(RecvTimeoutError::Disconnected) => return Ok(None),
+            }
         }
     }
 
@@ -638,6 +802,13 @@ impl AudioSource for CpalAudioSource {
 
     fn device_name(&self) -> &str {
         &self.device_name
+    }
+
+    fn stop_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        let stop_flag = std::sync::Arc::clone(&self.stop_flag);
+        Some(Arc::new(move || {
+            stop_flag.store(true, std::sync::atomic::Ordering::Release);
+        }))
     }
 }
 

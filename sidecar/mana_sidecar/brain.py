@@ -15,7 +15,7 @@ from .intent import Intent, classify
 from .llm import TOOL_SCHEMAS, LlmProvider, merge_tool_schemas
 from .mcp_client import McpCancelledError, McpManager
 from .memory import Memory
-from .protocol import SENSITIVE_TOOLS, ToolResult
+from .protocol import SENSITIVE_TOOLS, GuiWorkflowProgressParams, ToolResult
 from .timers import TimerManager
 from .vision import (
     GuiActionPlan,
@@ -23,6 +23,7 @@ from .vision import (
     VisionEngine,
     VisualAnnotationSpec,
     classify_risk,
+    compute_screen_fingerprint,
     is_visual_guide_question,
 )
 from .web_and_files import (
@@ -38,6 +39,7 @@ logger = logging.getLogger(__name__)
 ToolExecutor = Callable[[str, dict[str, Any], bool], ToolResult]
 ConfirmEmitter = Callable[[str, str, dict[str, Any], str, str], None]
 VisualAnnotationEmitter = Callable[..., None]
+GuiWorkflowProgressEmitter = Callable[[dict[str, Any]], None]
 
 SYSTEM_PROMPT = (
     "You are Mana (مانا), a friendly Persian desktop companion and cross-platform voice assistant. "
@@ -48,7 +50,8 @@ SYSTEM_PROMPT = (
     "If they ask for a computer action OR a fact from the web, USE tools. "
     "Prefer native OS tools first. Use describe_screen / guide_on_screen ONLY when the user asks "
     "about what is on screen or where an element is. Use gui_click / gui_scroll / gui_key_combo "
-    "ONLY when native OS tools cannot perform the GUI interaction. "
+    "ONLY when native OS tools cannot perform a single GUI interaction, and run_gui_workflow ONLY "
+    "for multi-step autonomous GUI tasks. "
     "After tools, reply with one short Persian status line only. "
     "Use get_datetime / get_battery for ساعت و تاریخ و باتری. "
     "Use web_answer for دانش عمومی / خبر / «کیه» / «چیه». "
@@ -388,6 +391,83 @@ def _is_cancelled(cancel_event: threading.Event | None) -> bool:
     return cancel_event is not None and cancel_event.is_set()
 
 
+_MULTI_STEP_ACTION_VERBS: tuple[str, ...] = (
+    "خاموش",
+    "روشن",
+    "بزن",
+    "کلیک",
+    "تغییر",
+    "تنظیم",
+    "بنویس",
+    "تایپ",
+    "ارسال",
+    "بفرست",
+    "حذف",
+    "پاک",
+    "ذخیره",
+    "فعال",
+    "غیرفعال",
+    "انتخاب",
+    "برو",
+    "باز",
+    "پیدا",
+    "ببند",
+    "پر کن",
+    "ثبت",
+    "اسکرول",
+    "تایید",
+    "دانلود",
+    "نصب",
+    "انجام",
+)
+
+
+def is_multi_step_gui_goal(text: str) -> bool:
+    """Detect Persian multi-step GUI workflow instructions without hijacking native commands."""
+    t = _norm_cmd(text)
+    if not t:
+        return False
+
+    # Explicit sequential / autonomous phrasing
+    if any(p in t for p in ("مرحله به مرحله", "گام به گام", "و بعد", "بعدش", "سپس")):
+        return True
+    if "مراحل" in t and any(p in t for p in ("انجام", "رو", "را", "بزن", "برو", "کامل")):
+        return True
+    if "خودت" in t and any(v in t for v in _MULTI_STEP_ACTION_VERBS):
+        return True
+
+    # Navigation / open chained with a second action via "و"
+    if any(p in t for p in ("برو تو", "برو توی", "باز کن و", "بازش کن و", "بازش کن بعد")):
+        parts = t.split(" و ", 1)
+        if len(parts) == 2 and any(v in parts[1] for v in _MULTI_STEP_ACTION_VERBS):
+            return True
+
+    return False
+
+
+@dataclass
+class _ActiveGuiWorkflow:
+    """Runtime state for an in-flight or confirmation-paused multi-step GUI workflow."""
+
+    workflow_id: str
+    goal: str
+    step_index: int
+    max_steps: int
+    completed_steps: list[str]
+    history: list[dict[str, Any]]
+    last_action_sig: tuple[Any, ...] | None
+    cancel_event: threading.Event
+    terminal_emitted: bool = False
+    confirm_id: str | None = None
+    pending_plan: GuiActionPlan | None = None
+    pending_host_tool: str | None = None
+    pending_host_args: dict[str, Any] | None = None
+    pending_action_sig: tuple[Any, ...] | None = None
+    pending_coords: tuple[int | None, int | None] | None = None
+    pending_sw: int = 0
+    pending_sh: int = 0
+
+
 class ManaBrain:
     """Refactored Mana brain routing Persian utterances to Rust host tools."""
 
@@ -404,6 +484,7 @@ class ManaBrain:
         vision: VisionEngine | None = None,
         mcp: McpManager | None = None,
         on_visual_annotation: VisualAnnotationEmitter | None = None,
+        on_gui_workflow_progress: GuiWorkflowProgressEmitter | None = None,
     ) -> None:
         self.execute_tool = execute_tool
         self.llm = llm
@@ -415,7 +496,93 @@ class ManaBrain:
         self.vision = vision
         self.mcp = mcp
         self.on_visual_annotation = on_visual_annotation
+        self.on_gui_workflow_progress = on_gui_workflow_progress
         self._pending_has_annotation = False
+        self._workflow_lock = threading.Lock()
+        self._active_workflow: _ActiveGuiWorkflow | None = None
+
+    def _emit_workflow_progress(
+        self,
+        wf: _ActiveGuiWorkflow,
+        phase: str,
+        *,
+        action_label_fa: str | None = None,
+        message_fa: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        if self.on_gui_workflow_progress is None:
+            return
+        payload = GuiWorkflowProgressParams(
+            workflow_id=wf.workflow_id,
+            goal=wf.goal,
+            step_index=wf.step_index,
+            max_steps=wf.max_steps,
+            phase=phase,
+            action_label_fa=action_label_fa,
+            completed_steps=list(wf.completed_steps),
+            message_fa=message_fa,
+            error=error,
+        ).to_dict()
+        try:
+            self.on_gui_workflow_progress(payload)
+        except Exception:
+            logger.exception("on_gui_workflow_progress emitter failed")
+
+    def _finish_workflow(
+        self,
+        wf: _ActiveGuiWorkflow,
+        phase: str,
+        *,
+        action_label_fa: str | None = None,
+        message_fa: str | None = None,
+        error: str | None = None,
+        clear_annotations: bool = True,
+    ) -> bool:
+        """Emit a terminal gui_workflow_progress event at most once and detach the workflow."""
+        should_emit = False
+        with self._workflow_lock:
+            if not wf.terminal_emitted:
+                wf.terminal_emitted = True
+                should_emit = True
+            if self._active_workflow is wf:
+                self._active_workflow = None
+        if should_emit:
+            if clear_annotations:
+                self.clear_visual_annotations()
+            self._emit_workflow_progress(
+                wf,
+                phase,
+                action_label_fa=action_label_fa,
+                message_fa=message_fa,
+                error=error,
+            )
+        return should_emit
+
+    def cancel_active_workflow(
+        self,
+        *,
+        reason: str = "user_cancel",
+        clear_annotations: bool = True,
+    ) -> bool:
+        """Cancel any active or paused multi-step GUI workflow immediately."""
+        with self._workflow_lock:
+            wf = self._active_workflow
+        if wf is None:
+            return False
+        wf.cancel_event.set()
+        msg = (
+            "کنترل ماوس به کاربر بازگردانده شد."
+            if reason == "mouse_override"
+            else "فرآیند خودکار متوقف شد."
+        )
+        self._finish_workflow(
+            wf,
+            "cancelled",
+            action_label_fa=wf.pending_plan.label_fa if wf.pending_plan else None,
+            message_fa=msg,
+            clear_annotations=clear_annotations,
+        )
+        return True
 
     def _emit_annotations(
         self,
@@ -446,10 +613,26 @@ class ManaBrain:
 
     def cancel_pending_confirmation(self, *, clear_annotations: bool = True) -> bool:
         """Cancel any pending confirmation request; returns True if one was active."""
-        had_pending = self.memory.pending is not None
+        pending = self.memory.pending
+        had_pending = pending is not None
         had_ann = self._pending_has_annotation
         self.memory.clear_pending()
         self._pending_has_annotation = False
+
+        if pending is not None and pending.confirm_id:
+            with self._workflow_lock:
+                wf = self._active_workflow
+            if wf is not None and wf.confirm_id == pending.confirm_id:
+                wf.cancel_event.set()
+                self._finish_workflow(
+                    wf,
+                    "cancelled",
+                    action_label_fa=wf.pending_plan.label_fa if wf.pending_plan else None,
+                    message_fa="فرآیند خودکار لغو شد.",
+                    clear_annotations=clear_annotations,
+                )
+                return True
+
         if clear_annotations and had_ann:
             self._emit_annotations("clear", [])
         return had_pending
@@ -504,15 +687,16 @@ class ManaBrain:
         screen_width: int = 0,
         screen_height: int = 0,
         spec: VisualAnnotationSpec | None = None,
+        confirm_id: str | None = None,
     ) -> BrainReply:
-        confirm_id = f"cfm-dry-{uuid.uuid4().hex[:8]}"
+        cid = confirm_id or f"cfm-dry-{uuid.uuid4().hex[:8]}"
         color = "#f59e0b" if risk_level == "high" else "#38bdf8"
         if spec is not None:
             item = _spec_to_annotation_item(
                 spec,
                 screen_width=screen_width,
                 screen_height=screen_height,
-                request_id=confirm_id,
+                request_id=cid,
                 action_summary=label_fa,
                 risk_level=risk_level,
                 kind_override="dry_run_click",
@@ -532,7 +716,7 @@ class ManaBrain:
                 "label": label_fa or None,
                 "color": color,
                 "duration_ms": None,
-                "request_id": confirm_id,
+                "request_id": cid,
                 "action_summary": label_fa,
                 "risk_level": risk_level,
             }
@@ -546,9 +730,399 @@ class ManaBrain:
             host_tool,
             host_args,
             summary_fa=label_fa,
-            confirm_id=confirm_id,
+            confirm_id=cid,
             is_dry_run=True,
         )
+
+    def _emit_cursor_target_highlight(
+        self,
+        plan: GuiActionPlan,
+        *,
+        screen_width: int = 0,
+        screen_height: int = 0,
+        duration_ms: int = 800,
+    ) -> None:
+        if plan.x is None or plan.y is None:
+            return
+        if isinstance(plan.bounds, dict):
+            bx = float(plan.bounds.get("x", plan.x))
+            by = float(plan.bounds.get("y", plan.y))
+            bw = float(plan.bounds.get("width", 0) or 32)
+            bh = float(plan.bounds.get("height", 0) or 32)
+        else:
+            bx = float(max(0, plan.x - 16))
+            by = float(max(0, plan.y - 16))
+            bw = 32.0
+            bh = 32.0
+        self._emit_annotations(
+            "show",
+            [
+                {
+                    "id": f"wf-target-{uuid.uuid4().hex[:6]}",
+                    "kind": "cursor_target",
+                    "x": bx,
+                    "y": by,
+                    "width": bw,
+                    "height": bh,
+                    "screen_width": int(screen_width or 0),
+                    "screen_height": int(screen_height or 0),
+                    "normalized": False,
+                    "label": plan.label_fa or None,
+                    "color": "#38bdf8",
+                    "duration_ms": duration_ms,
+                    "request_id": None,
+                    "action_summary": plan.label_fa or None,
+                    "risk_level": plan.risk_level,
+                }
+            ],
+            screen_width=screen_width or None,
+            screen_height=screen_height or None,
+        )
+
+    def _plan_to_host_call(
+        self,
+        plan: GuiActionPlan,
+        *,
+        sw: int,
+        sh: int,
+    ) -> tuple[str, dict[str, Any]] | None:
+        if plan.action in ("click", "double_click", "right_click"):
+            btn = "right" if plan.action == "right_click" else "left"
+            ckind = "double" if plan.action == "double_click" else "single"
+            return (
+                "click_at",
+                {
+                    "x": int(plan.x or 0),
+                    "y": int(plan.y or 0),
+                    "button": btn,
+                    "kind": ckind,
+                },
+            )
+        if plan.action == "scroll":
+            return (
+                "scroll_at",
+                {
+                    "x": int(plan.x if plan.x is not None else (sw // 2 if sw else 0)),
+                    "y": int(plan.y if plan.y is not None else (sh // 2 if sh else 0)),
+                    "delta_x": int(plan.delta_x or 0),
+                    "delta_y": int(plan.delta_y or 0),
+                },
+            )
+        if plan.action == "key_combo":
+            return ("press_key_combo", {"keys": list(plan.keys or [])})
+        if plan.action == "type":
+            return ("type_text", {"text": str(plan.text or "")})
+        return None
+
+    def _record_workflow_step(
+        self,
+        wf: _ActiveGuiWorkflow,
+        plan: GuiActionPlan,
+        res: ToolResult,
+        *,
+        action_sig: tuple[Any, ...],
+        coords: tuple[int | None, int | None],
+    ) -> None:
+        wf.last_action_sig = action_sig
+        label = (plan.label_fa or _confirm_summary(plan.action, {})).strip()
+        wf.history.append(
+            {
+                "step_index": wf.step_index,
+                "action": plan.action,
+                "label_fa": label,
+                "coords": coords if (coords[0] is not None and coords[1] is not None) else None,
+                "result": "ok" if res.ok else f"error: {res.message_fa or 'failed'}",
+            }
+        )
+        if res.ok and label:
+            wf.completed_steps.append(label)
+
+    def _wait_workflow_delay(self, wf: _ActiveGuiWorkflow) -> bool:
+        """Sleep cooperatively for step_delay_ms. Returns True if cancelled."""
+        if wf.cancel_event.is_set():
+            return True
+        delay_ms = self.vision.config.step_delay_ms if self.vision is not None else 450
+        delay_ms = max(0, min(5000, int(delay_ms)))
+        if delay_ms <= 0:
+            return wf.cancel_event.is_set()
+        return wf.cancel_event.wait(delay_ms / 1000.0)
+
+    def _run_gui_workflow(
+        self,
+        goal: str,
+        *,
+        max_steps: int | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> BrainReply:
+        """Run a bounded autonomous Plan -> Act -> Observe -> Verify GUI workflow."""
+        clean_goal = (goal or "").strip()
+        if not clean_goal:
+            return BrainReply(reply="هدف کاری مشخص نیست.", intent="action")
+
+        if self.vision is None:
+            return BrainReply(reply="قابلیت کنترل خودکار صفحه الان فعال نیست.", intent="action")
+
+        # Abort any stale active workflow before starting a new one.
+        self.cancel_active_workflow(reason="user_cancel", clear_annotations=True)
+
+        cfg_max = max(1, min(20, int(self.vision.config.max_gui_steps)))
+        if max_steps is None:
+            effective_max = cfg_max
+        else:
+            try:
+                effective_max = max(1, min(cfg_max, int(max_steps)))
+            except (TypeError, ValueError):
+                effective_max = cfg_max
+
+        wf = _ActiveGuiWorkflow(
+            workflow_id=f"wf-{uuid.uuid4().hex[:8]}",
+            goal=clean_goal,
+            step_index=1,
+            max_steps=effective_max,
+            completed_steps=[],
+            history=[],
+            last_action_sig=None,
+            cancel_event=cancel_event if cancel_event is not None else threading.Event(),
+        )
+        with self._workflow_lock:
+            self._active_workflow = wf
+
+        return self._continue_gui_workflow(wf)
+
+    def _continue_gui_workflow(self, wf: _ActiveGuiWorkflow) -> BrainReply:
+        """Execute remaining iterations of a multi-step GUI workflow."""
+        assert self.vision is not None
+
+        while wf.step_index <= wf.max_steps:
+            if wf.cancel_event.is_set():
+                msg = "فرآیند خودکار متوقف شد."
+                self._finish_workflow(wf, "cancelled", message_fa=msg, clear_annotations=True)
+                return BrainReply(reply=msg, intent="cancelled")
+
+            self._emit_workflow_progress(
+                wf,
+                "observing",
+                message_fa=f"در حال بررسی صفحه (مرحله {wf.step_index} از {wf.max_steps})",
+            )
+
+            try:
+                screenshot_b64, ui_tree, sw, sh = self._gather_screen_context(
+                    cancel_event=wf.cancel_event
+                )
+            except VisionCancelledError:
+                msg = "فرآیند خودکار متوقف شد."
+                self._finish_workflow(wf, "cancelled", message_fa=msg, clear_annotations=True)
+                return BrainReply(reply=msg, intent="cancelled")
+
+            if wf.cancel_event.is_set():
+                msg = "فرآیند خودکار متوقف شد."
+                self._finish_workflow(wf, "cancelled", message_fa=msg, clear_annotations=True)
+                return BrainReply(reply=msg, intent="cancelled")
+
+            self._emit_workflow_progress(
+                wf,
+                "planning",
+                message_fa=f"در حال برنامه‌ریزی مرحله {wf.step_index} از {wf.max_steps}",
+            )
+
+            try:
+                plan = self.vision.plan_gui_action(
+                    wf.goal,
+                    screenshot_b64=screenshot_b64,
+                    ui_tree=ui_tree,
+                    history=wf.history,
+                    cancel_event=wf.cancel_event,
+                )
+            except VisionCancelledError:
+                msg = "فرآیند خودکار متوقف شد."
+                self._finish_workflow(wf, "cancelled", message_fa=msg, clear_annotations=True)
+                return BrainReply(reply=msg, intent="cancelled")
+
+            if wf.cancel_event.is_set():
+                msg = "فرآیند خودکار متوقف شد."
+                self._finish_workflow(wf, "cancelled", message_fa=msg, clear_annotations=True)
+                return BrainReply(reply=msg, intent="cancelled")
+
+            if plan.action == "done":
+                count = len(wf.completed_steps)
+                summary = (plan.label_fa or "").strip()
+                if not summary or summary == "کار انجام شد":
+                    summary = (
+                        f"انجام شد. {count} مرحله با موفقیت اجرا شد."
+                        if count
+                        else "کار قبلاً انجام شده بود."
+                    )
+                self._finish_workflow(
+                    wf,
+                    "done",
+                    action_label_fa=plan.label_fa or None,
+                    message_fa=summary,
+                    clear_annotations=True,
+                )
+                return BrainReply(reply=summary, intent="action")
+
+            if plan.action == "cannot_complete":
+                msg = (plan.label_fa or "").strip() or "انجام این کار روی صفحه ممکن نشد."
+                self._finish_workflow(
+                    wf,
+                    "error",
+                    action_label_fa=plan.label_fa or None,
+                    message_fa=msg,
+                    error=msg,
+                    clear_annotations=True,
+                )
+                return BrainReply(reply=msg, intent="action")
+
+            # Stuck / loop detection: identical screen fingerprint + identical action repeated.
+            fingerprint = compute_screen_fingerprint(ui_tree, screenshot_b64)
+            action_sig = (
+                fingerprint,
+                plan.action,
+                plan.x,
+                plan.y,
+                plan.text,
+                tuple(plan.keys or ()),
+                plan.delta_x,
+                plan.delta_y,
+            )
+            if wf.last_action_sig is not None and action_sig == wf.last_action_sig:
+                msg = "صفحه تغییر نکرد و همین اقدام تکرار شد؛ برای جلوگیری از حلقه متوقف شدم."
+                self._finish_workflow(
+                    wf,
+                    "stuck",
+                    action_label_fa=plan.label_fa or None,
+                    message_fa=msg,
+                    clear_annotations=True,
+                )
+                return BrainReply(reply=msg, intent="action")
+
+            if plan.action == "annotate_only":
+                if plan.annotations:
+                    items = [
+                        _spec_to_annotation_item(spec, screen_width=sw, screen_height=sh)
+                        for spec in plan.annotations
+                    ]
+                    self._emit_annotations(
+                        "show",
+                        items,
+                        screen_width=sw or None,
+                        screen_height=sh or None,
+                    )
+                wf.last_action_sig = action_sig
+                wf.history.append(
+                    {
+                        "step_index": wf.step_index,
+                        "action": plan.action,
+                        "label_fa": plan.label_fa or "نشانه‌گذاری صفحه",
+                        "coords": (plan.x, plan.y) if (plan.x is not None and plan.y is not None) else None,
+                        "result": "ok",
+                    }
+                )
+                if self._wait_workflow_delay(wf):
+                    msg = "فرآیند خودکار متوقف شد."
+                    self._finish_workflow(wf, "cancelled", message_fa=msg, clear_annotations=True)
+                    return BrainReply(reply=msg, intent="cancelled")
+                wf.step_index += 1
+                continue
+
+            mapped = self._plan_to_host_call(plan, sw=sw, sh=sh)
+            if mapped is None:
+                msg = plan.label_fa or "این عمل پشتیبانی نمی‌شود."
+                self._finish_workflow(
+                    wf,
+                    "error",
+                    action_label_fa=plan.label_fa or None,
+                    message_fa=msg,
+                    error=msg,
+                    clear_annotations=True,
+                )
+                return BrainReply(reply=msg, intent="action")
+
+            host_tool, host_args = mapped
+            label_fa = (plan.label_fa or _confirm_summary(host_tool, host_args)).strip()
+
+            needs_confirm = (
+                self._dry_run_enabled() or plan.risk_level == "high"
+            ) and host_tool in ("click_at", "press_key_combo", "scroll_at", "type_text")
+
+            if needs_confirm:
+                confirm_id = f"cfm-dry-{uuid.uuid4().hex[:8]}"
+                wf.confirm_id = confirm_id
+                wf.pending_plan = plan
+                wf.pending_host_tool = host_tool
+                wf.pending_host_args = dict(host_args)
+                wf.pending_action_sig = action_sig
+                wf.pending_coords = (plan.x, plan.y)
+                wf.pending_sw = sw
+                wf.pending_sh = sh
+
+                self._emit_workflow_progress(
+                    wf,
+                    "waiting_confirm",
+                    action_label_fa=label_fa,
+                    message_fa=f"منتظر تایید مرحله {wf.step_index}: {label_fa}",
+                )
+                first_spec = plan.annotations[0] if plan.annotations else None
+                bx = (
+                    int(plan.bounds["x"])
+                    if isinstance(plan.bounds, dict) and plan.bounds.get("x") is not None
+                    else int(plan.x or 0)
+                )
+                by = (
+                    int(plan.bounds["y"])
+                    if isinstance(plan.bounds, dict) and plan.bounds.get("y") is not None
+                    else int(plan.y or 0)
+                )
+                bw = int(plan.bounds.get("width") or 0) if isinstance(plan.bounds, dict) else 0
+                bh = int(plan.bounds.get("height") or 0) if isinstance(plan.bounds, dict) else 0
+                return self._request_gui_dry_run_confirm(
+                    host_tool,
+                    host_args,
+                    label_fa=label_fa,
+                    risk_level=plan.risk_level,
+                    x=bx,
+                    y=by,
+                    width=bw,
+                    height=bh,
+                    screen_width=sw,
+                    screen_height=sh,
+                    spec=first_spec,
+                    confirm_id=confirm_id,
+                )
+
+            # Low-risk step with dry-run disabled: brief cursor_target highlight then execute.
+            self._emit_cursor_target_highlight(plan, screen_width=sw, screen_height=sh, duration_ms=800)
+            self._emit_workflow_progress(
+                wf,
+                "executing",
+                action_label_fa=label_fa,
+                message_fa=f"در حال اجرای مرحله {wf.step_index} از {wf.max_steps}",
+            )
+            effective_confirmed = host_tool in ("click_at", "press_key_combo")
+            res = self._call_host_tool(host_tool, host_args, confirmed=effective_confirmed)
+            self._update_focus_from_tool(host_tool, host_args, res)
+            self._record_workflow_step(
+                wf,
+                plan,
+                res,
+                action_sig=action_sig,
+                coords=(plan.x, plan.y),
+            )
+
+            if self._wait_workflow_delay(wf):
+                msg = "فرآیند خودکار متوقف شد."
+                self._finish_workflow(wf, "cancelled", message_fa=msg, clear_annotations=True)
+                return BrainReply(reply=msg, intent="cancelled")
+
+            wf.step_index += 1
+
+        completed_n = len(wf.completed_steps)
+        msg = (
+            f"به حداکثر مراحل ({wf.max_steps}) رسیدم؛ "
+            f"{completed_n} مرحله انجام شد ولی تکمیل کامل تایید نشد."
+        )
+        self._finish_workflow(wf, "stuck", message_fa=msg, clear_annotations=True)
+        return BrainReply(reply=msg, intent="action")
 
     def _gather_screen_context(
         self,
@@ -686,6 +1260,17 @@ class ManaBrain:
             if text:
                 return BrainReply(reply=text[:400], intent="action")
             return BrainReply(reply="انجام شد.", intent="action")
+
+        # v1.2 autonomous multi-step GUI workflow tool
+        if name == "run_gui_workflow":
+            goal = str(tool_args.get("goal") or "").strip()
+            raw_max = tool_args.get("max_steps")
+            max_steps_val = int(raw_max) if raw_max is not None else None
+            return self._run_gui_workflow(
+                goal,
+                max_steps=max_steps_val,
+                cancel_event=cancel_event,
+            )
 
         # v1.1 high-level screen awareness & visual guide tools
         if name in ("describe_screen", "guide_on_screen"):
@@ -1020,6 +1605,81 @@ class ManaBrain:
         if had_annotation:
             self._emit_annotations("clear", [])
 
+        # Resume or abort paused multi-step GUI workflow if this confirmation belongs to it.
+        with self._workflow_lock:
+            wf = self._active_workflow
+        if wf is not None and wf.confirm_id and wf.confirm_id == pending.confirm_id:
+            if not approved:
+                reply = "لغو شد."
+                self._finish_workflow(
+                    wf,
+                    "cancelled",
+                    action_label_fa=wf.pending_plan.label_fa if wf.pending_plan else None,
+                    message_fa=reply,
+                    clear_annotations=not had_annotation,
+                )
+                self.memory.add_assistant(reply)
+                self.memory.note_turn("confirm_no", "confirm")
+                return BrainReply(reply=reply, intent="confirm_no")
+
+            if _is_cancelled(cancel_event) or wf.cancel_event.is_set():
+                self._finish_workflow(
+                    wf,
+                    "cancelled",
+                    action_label_fa=wf.pending_plan.label_fa if wf.pending_plan else None,
+                    message_fa="فرآیند خودکار متوقف شد.",
+                    clear_annotations=True,
+                )
+                return BrainReply(reply="", intent="cancelled")
+
+            wf.cancel_event = cancel_event if cancel_event is not None else threading.Event()
+            plan = wf.pending_plan
+            host_tool = wf.pending_host_tool or pending.tool_name
+            host_args = dict(wf.pending_host_args if wf.pending_host_args is not None else pending.args)
+            action_sig = wf.pending_action_sig
+            coords = wf.pending_coords or (None, None)
+            wf.confirm_id = None
+            wf.pending_plan = None
+            wf.pending_host_tool = None
+            wf.pending_host_args = None
+            wf.pending_action_sig = None
+            wf.pending_coords = None
+
+            label_fa = (
+                plan.label_fa if plan is not None else ""
+            ) or _confirm_summary(host_tool, host_args)
+            self._emit_workflow_progress(
+                wf,
+                "executing",
+                action_label_fa=label_fa,
+                message_fa=f"در حال اجرای مرحله {wf.step_index} از {wf.max_steps}",
+            )
+            res = self._call_host_tool(host_tool, host_args, confirmed=True)
+            self._update_focus_from_tool(host_tool, host_args, res)
+            if plan is not None and action_sig is not None:
+                self._record_workflow_step(wf, plan, res, action_sig=action_sig, coords=coords)
+
+            if self._wait_workflow_delay(wf):
+                self._finish_workflow(
+                    wf,
+                    "cancelled",
+                    message_fa="فرآیند خودکار متوقف شد.",
+                    clear_annotations=True,
+                )
+                return BrainReply(reply="", intent="cancelled")
+
+            wf.step_index += 1
+            cont = self._continue_gui_workflow(wf)
+            if cont.intent == "cancelled":
+                return cont
+            if cont.awaiting_confirm:
+                self.memory.add_assistant(cont.reply)
+                self.memory.note_turn("confirm", "confirm")
+                return cont
+            self.memory.add_assistant(cont.reply)
+            self.memory.note_turn("confirm_yes", "confirm")
+            return BrainReply(reply=cont.reply, intent="confirm_yes")
+
         if not approved:
             reply = "لغو شد."
             self.memory.add_assistant(reply)
@@ -1084,6 +1744,10 @@ class ManaBrain:
             return self.run_tool("sleep_pc", {})
         if "سطل زباله" in t:
             return self.run_tool("empty_recycle_bin", {})
+
+        # v1.2 explicit multi-step autonomous GUI workflow (checked before single-step open_settings/open_app/gui_click)
+        if is_multi_step_gui_goal(text):
+            return self._run_gui_workflow(text, cancel_event=cancel_event)
 
         # Settings
         if "تنظیمات" in t and any(w in words for w in OPEN_WORDS + ("بیار", "برو")):

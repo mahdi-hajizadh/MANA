@@ -19,12 +19,14 @@ from mana_sidecar.protocol import (  # noqa: E402
     ERR_INVALID_REQUEST,
     ERR_PARSE_ERROR,
     GUI_TOOLS,
+    GUI_WORKFLOW_PHASES,
     INTERRUPT_REASONS,
     MCP_TRANSPORTS,
     METHOD_CANCEL,
     METHOD_CONFIG_UPDATE,
     METHOD_CONFIRM_REQUEST,
     METHOD_CONFIRM_RESPONSE,
+    METHOD_GUI_WORKFLOW_PROGRESS,
     METHOD_HEALTH,
     METHOD_INTERRUPT,
     METHOD_LIST_MCP_TOOLS,
@@ -44,6 +46,7 @@ from mana_sidecar.protocol import (  # noqa: E402
     STANDARD_TOOLS,
     VISUAL_ANNOTATION_KINDS,
     VISUAL_ANNOTATION_OPS,
+    GuiWorkflowProgressParams,
     InterruptParams,
     InterruptResult,
     McpServerConfigPayload,
@@ -80,7 +83,7 @@ def _validate_def(schema: dict, def_name: str, instance: dict) -> None:
 
 def test_canonical_constants() -> None:
     assert PROTOCOL_VERSION == "1.0"
-    assert len(ALL_METHODS) == 17
+    assert len(ALL_METHODS) == 18
     assert ALL_METHODS == {
         METHOD_HEALTH,
         METHOD_CONFIG_UPDATE,
@@ -99,6 +102,7 @@ def test_canonical_constants() -> None:
         METHOD_INTERRUPT,
         METHOD_MCP_STATUS,
         METHOD_LIST_MCP_TOOLS,
+        METHOD_GUI_WORKFLOW_PROGRESS,
     }
     assert {
         "capture_screen",
@@ -111,7 +115,23 @@ def test_canonical_constants() -> None:
     assert GUI_TOOLS.issubset(STANDARD_TOOLS)
     assert VISUAL_ANNOTATION_OPS == {"show", "append", "clear"}
     assert VISUAL_ANNOTATION_KINDS == {"box", "arrow", "label", "cursor_target", "dry_run_click"}
-    assert INTERRUPT_REASONS == {"barge_in", "kill_switch", "user_cancel", "esc_double_tap"}
+    assert INTERRUPT_REASONS == {
+        "barge_in",
+        "kill_switch",
+        "user_cancel",
+        "esc_double_tap",
+        "mouse_override",
+    }
+    assert GUI_WORKFLOW_PHASES == {
+        "observing",
+        "planning",
+        "waiting_confirm",
+        "executing",
+        "done",
+        "cancelled",
+        "stuck",
+        "error",
+    }
     assert MCP_TRANSPORTS == {"stdio", "http"}
     assert {
         "close_app",
@@ -276,7 +296,19 @@ def test_matches_committed_rust_json_schema() -> None:
 
     # v1.1 schema parity
     vision_cfg = VisionConfigPayload().to_dict()
+    assert vision_cfg["max_gui_steps"] == 8
+    assert vision_cfg["step_delay_ms"] == 450
+    assert vision_cfg["mouse_override_enabled"] is True
+    assert vision_cfg["mouse_override_threshold_px"] == 45
     _validate_def(schema, "VisionConfig", vision_cfg)
+
+    # Backward-compat: v1.1 VisionConfig without v1.2 fields still validates
+    legacy_vision = {
+        k: v
+        for k, v in vision_cfg.items()
+        if k not in {"max_gui_steps", "step_delay_ms", "mouse_override_enabled", "mouse_override_threshold_px"}
+    }
+    _validate_def(schema, "VisionConfig", legacy_vision)
 
     mcp_cfg = McpServerConfigPayload(
         id="github",
@@ -373,3 +405,30 @@ def test_matches_committed_rust_json_schema() -> None:
     ).to_dict()
     _validate_def(schema, "McpToolDescriptor", tool_item)
     _validate_def(schema, "ListMcpToolsResult", {"tools": [tool_item]})
+
+    # v1.2 schema parity
+    _validate_def(
+        schema,
+        "InterruptParams",
+        InterruptParams(reason="mouse_override", next_overlay_state="idle").to_dict(),
+    )
+    for phase in GUI_WORKFLOW_PHASES:
+        _validate_def(schema, "GuiWorkflowPhase", phase)
+
+    wf_progress = GuiWorkflowProgressParams(
+        workflow_id="wf-001",
+        goal="باز کردن تنظیمات شبکه",
+        step_index=2,
+        max_steps=8,
+        phase="executing",
+        action_label_fa="کلیک روی تب شبکه",
+        completed_steps=["باز کردن پنجره تنظیمات"],
+        message_fa="مرحله ۲ از ۸",
+        error=None,
+    ).to_dict()
+    _validate_def(schema, "GuiWorkflowProgressParams", wf_progress)
+    _validate_def(
+        schema,
+        "JsonRpcNotification",
+        make_notification(METHOD_GUI_WORKFLOW_PROGRESS, wf_progress),
+    )

@@ -674,6 +674,8 @@ class StdioMcpConnection(McpConnection):
         resolved_cmd = shutil.which(self.config.command) or self.config.command
         argv = [resolved_cmd, *self.config.args]
         env = os.environ.copy()
+        env.setdefault("PYTHONUTF8", "1")
+        env.setdefault("PYTHONIOENCODING", "utf-8")
         env.update(self.config.env)
 
         popen_kwargs: dict[str, Any] = {

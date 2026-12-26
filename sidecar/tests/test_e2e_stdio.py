@@ -706,3 +706,230 @@ for line in sys.stdin:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=2)
+
+
+def test_e2e_stdio_v1_2_gui_workflow_and_mouse_override_interrupt() -> None:
+    proc, reader = _spawn_mock_sidecar()
+    try:
+        # 1. config_update with new v1.2 VisionConfig fields
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "cfg-v12",
+                "method": "config_update",
+                "params": {
+                    "language": "fa",
+                    "stt_model": "small",
+                    "stt_device": "cpu",
+                    "tts_provider": "null",
+                    "llm_provider": "mock",
+                    "llm_model": "qwen3:8b",
+                    "chat_model": "partai/dorna-llama3:8b-instruct-q4_0",
+                    "llm_base_url": "http://127.0.0.1:11434",
+                    "wake_word": "hey_mana",
+                    "vision": {
+                        "enabled": True,
+                        "provider": "ollama",
+                        "base_url": "http://127.0.0.1:11434",
+                        "model": "qwen2.5vl:7b",
+                        "dry_run_gui_actions": True,
+                        "ocr_fallback": False,
+                        "max_gui_steps": 4,
+                        "step_delay_ms": 200,
+                        "mouse_override_enabled": True,
+                        "mouse_override_threshold_px": 50,
+                    },
+                },
+            },
+        )
+        cfg_resp, _ = _recv_until(reader, proc, lambda m: m.get("id") == "cfg-v12")
+        assert cfg_resp["result"]["applied"] is True
+
+        # 2. Trigger multi-step workflow via Persian utterance.
+        #    When inspect_ui_tree returns a deterministic match, step 1 emits
+        #    observing -> planning -> waiting_confirm + dry_run_click + confirm_request!
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "wf-u1",
+                "method": "utterance_audio",
+                "params": {
+                    "utterance_id": "utt-wf-1",
+                    "sample_rate": 16000,
+                    "channels": 1,
+                    "format": "pcm_s16le",
+                    "audio_base64": "",
+                    "text_override": "خودت روی دکمه Settings کلیک کن و انجام بده",
+                },
+            },
+        )
+        wf_seen: list[dict] = []
+        while True:
+            msg = _recv(reader, proc)
+            wf_seen.append(msg)
+            if msg.get("method") == "tool_call":
+                tname = msg["params"]["tool"]
+                if tname == "inspect_ui_tree":
+                    _send(
+                        proc,
+                        {
+                            "jsonrpc": "2.0",
+                            "protocol_version": "1.0",
+                            "id": msg["id"],
+                            "result": {
+                                "call_id": msg["params"]["call_id"],
+                                "ok": True,
+                                "message_fa": "ok",
+                                "data": {
+                                    "screen_width": 1920,
+                                    "screen_height": 1080,
+                                    "elements": [
+                                        {
+                                            "name": "Settings",
+                                            "role": "button",
+                                            "bounds": {"x": 100, "y": 100, "width": 120, "height": 40},
+                                        }
+                                    ],
+                                },
+                                "error_code": None,
+                            },
+                        },
+                    )
+                elif tname == "capture_screen":
+                    _send(
+                        proc,
+                        {
+                            "jsonrpc": "2.0",
+                            "protocol_version": "1.0",
+                            "id": msg["id"],
+                            "result": {
+                                "call_id": msg["params"]["call_id"],
+                                "ok": False,
+                                "message_fa": "skip",
+                                "data": None,
+                                "error_code": -32003,
+                            },
+                        },
+                    )
+            elif msg.get("id") == "wf-u1":
+                break
+
+        progress_msgs = [m for m in wf_seen if m.get("method") == "gui_workflow_progress"]
+        assert [m["params"]["phase"] for m in progress_msgs] == [
+            "observing",
+            "planning",
+            "waiting_confirm",
+        ]
+        # Clamped to VisionConfig.max_gui_steps = 4
+        assert progress_msgs[0]["params"]["max_steps"] == 4
+        assert progress_msgs[0]["params"]["step_index"] == 1
+        assert progress_msgs[-1]["params"]["workflow_id"] == progress_msgs[0]["params"]["workflow_id"]
+
+        # 3. Interrupt with reason="mouse_override" clears annotations, cancels workflow,
+        #    sets overlay_state="idle" with Persian message!
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "int-mo-1",
+                "method": "interrupt",
+                "params": {
+                    "reason": "mouse_override",
+                    "cancel_tts": True,
+                    "cancel_actions": True,
+                    "clear_annotations": True,
+                },
+            },
+        )
+        mo_resp, mo_seen = _recv_until(reader, proc, lambda m: m.get("id") == "int-mo-1")
+        assert mo_resp["result"]["interrupted"] is True
+        assert mo_resp["result"]["reason"] == "mouse_override"
+        assert mo_resp["result"]["cleared_annotations"] is True
+        assert mo_resp["result"]["overlay_state"] == "idle"
+        assert mo_resp["result"]["cancelled_actions"] >= 1
+        assert any(
+            m.get("method") == "gui_workflow_progress" and m["params"]["phase"] == "cancelled"
+            for m in mo_seen
+        )
+        assert any(
+            m.get("method") == "visual_annotation" and m["params"]["op"] == "clear"
+            for m in mo_seen
+        )
+        assert any(
+            m.get("method") == "overlay_state"
+            and m["params"]["state"] == "idle"
+            and "کنترل ماوس به کاربر بازگردانده شد" in m["params"].get("body", "")
+            for m in mo_seen
+        )
+
+        # 4. In-flight interrupt(reason="mouse_override") while blocked on inspect_ui_tree
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "wf-u2",
+                "method": "utterance_audio",
+                "params": {
+                    "utterance_id": "utt-wf-2",
+                    "sample_rate": 16000,
+                    "channels": 1,
+                    "format": "pcm_s16le",
+                    "audio_base64": "",
+                    "text_override": "مراحل تنظیم شبکه رو انجام بده",
+                },
+            },
+        )
+        _obs_msg, _ = _recv_until(
+            reader,
+            proc,
+            lambda m: m.get("method") == "gui_workflow_progress" and m["params"]["phase"] == "observing",
+        )
+        _tc_msg, _ = _recv_until(reader, proc, lambda m: m.get("method") == "tool_call")
+
+        # Do NOT reply to tool_call — preempt inline with mouse_override!
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "int-mo-2",
+                "method": "interrupt",
+                "params": {"reason": "mouse_override"},
+            },
+        )
+        mo2_resp, mo2_seen = _recv_until(reader, proc, lambda m: m.get("id") == "int-mo-2")
+        assert mo2_resp["result"]["interrupted"] is True
+        assert mo2_resp["result"]["overlay_state"] == "idle"
+        assert any(
+            m.get("method") == "gui_workflow_progress" and m["params"]["phase"] == "cancelled"
+            for m in mo2_seen
+        )
+        u2_resp = next((m for m in mo2_seen if m.get("id") == "wf-u2"), None)
+        if u2_resp is None:
+            u2_resp, _ = _recv_until(reader, proc, lambda m: m.get("id") == "wf-u2")
+        assert u2_resp["result"]["intent"] == "cancelled"
+
+        # Clean shutdown
+        _send(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "protocol_version": "1.0",
+                "id": "s-v12",
+                "method": "shutdown",
+                "params": {"timeout_ms": 3000},
+            },
+        )
+        shut_resp, _ = _recv_until(reader, proc, lambda m: m.get("id") == "s-v12")
+        assert shut_resp["result"]["bye"] is True
+        assert proc.wait(timeout=10) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=2)

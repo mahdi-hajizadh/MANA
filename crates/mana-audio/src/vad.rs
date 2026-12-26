@@ -18,6 +18,24 @@ pub trait VadEngine: Send {
     }
 }
 
+impl VadEngine for Box<dyn VadEngine> {
+    fn is_speech(&mut self, frame: &[i16]) -> bool {
+        (**self).is_speech(frame)
+    }
+
+    fn speech_probability(&mut self, frame: &[i16]) -> f32 {
+        (**self).speech_probability(frame)
+    }
+
+    fn reset(&mut self) {
+        (**self).reset()
+    }
+
+    fn energy_threshold(&self) -> Option<f32> {
+        (**self).energy_threshold()
+    }
+}
+
 /// Configuration parameters for [`EnergyVad`].
 #[derive(Debug, Clone)]
 pub struct EnergyVadConfig {

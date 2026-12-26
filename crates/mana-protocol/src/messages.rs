@@ -1,4 +1,4 @@
-//! Typed payloads for all 17 canonical Mana JSON-RPC messages (13 v1.0 + 4 v1.1).
+//! Typed payloads for all 18 canonical Mana JSON-RPC messages (13 v1.0 + 4 v1.1 + 1 v1.2).
 
 use std::collections::BTreeMap;
 
@@ -302,7 +302,20 @@ fn default_max_image_width() -> u32 {
     1280
 }
 
-/// Configuration for Mana v1.1 hybrid screen awareness (VLM + OCR fallback).
+fn default_max_gui_steps() -> u32 {
+    8
+}
+
+fn default_step_delay_ms() -> u64 {
+    450
+}
+
+fn default_mouse_override_threshold_px() -> u32 {
+    45
+}
+
+/// Configuration for Mana v1.1/v1.2 hybrid screen awareness (VLM + OCR fallback)
+/// and autonomous multi-step GUI workflows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct VisionConfig {
     #[serde(default = "default_true")]
@@ -325,6 +338,18 @@ pub struct VisionConfig {
     pub dry_run_gui_actions: bool,
     #[serde(default = "default_true")]
     pub ocr_fallback: bool,
+    /// v1.2: Maximum number of Plan → Act → Observe → Verify steps per autonomous GUI workflow.
+    #[serde(default = "default_max_gui_steps")]
+    pub max_gui_steps: u32,
+    /// v1.2: Delay in milliseconds between a GUI action and re-observing the screen.
+    #[serde(default = "default_step_delay_ms")]
+    pub step_delay_ms: u64,
+    /// v1.2: Abort active GUI workflow automatically when human pointer movement is detected.
+    #[serde(default = "default_true")]
+    pub mouse_override_enabled: bool,
+    /// v1.2: Minimum Euclidean pixel delta from expected cursor position to trigger `mouse_override`.
+    #[serde(default = "default_mouse_override_threshold_px")]
+    pub mouse_override_threshold_px: u32,
 }
 
 impl Default for VisionConfig {
@@ -339,6 +364,10 @@ impl Default for VisionConfig {
             max_image_width: default_max_image_width(),
             dry_run_gui_actions: true,
             ocr_fallback: true,
+            max_gui_steps: default_max_gui_steps(),
+            step_delay_ms: default_step_delay_ms(),
+            mouse_override_enabled: true,
+            mouse_override_threshold_px: default_mouse_override_threshold_px(),
         }
     }
 }
@@ -473,6 +502,8 @@ pub enum InterruptReason {
     KillSwitch,
     UserCancel,
     EscDoubleTap,
+    /// v1.2: Human moved the mouse beyond `mouse_override_threshold_px` during an active GUI workflow.
+    MouseOverride,
 }
 
 /// Request or notification cancelling TTS, active LLM/GUI actions, and annotations immediately.
@@ -566,10 +597,46 @@ pub struct ListMcpToolsResult {
 }
 
 // ---------------------------------------------------------------------------
+// 3.18 gui_workflow_progress (v1.2)
+// ---------------------------------------------------------------------------
+
+/// Current lifecycle phase of a multi-step autonomous GUI workflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GuiWorkflowPhase {
+    Observing,
+    Planning,
+    WaitingConfirm,
+    Executing,
+    Done,
+    Cancelled,
+    Stuck,
+    Error,
+}
+
+/// Notification emitted from the sidecar as an autonomous GUI workflow progresses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GuiWorkflowProgressParams {
+    pub workflow_id: String,
+    pub goal: String,
+    pub step_index: u32,
+    pub max_steps: u32,
+    pub phase: GuiWorkflowPhase,
+    #[serde(default)]
+    pub action_label_fa: Option<String>,
+    #[serde(default)]
+    pub completed_steps: Vec<String>,
+    #[serde(default)]
+    pub message_fa: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
 // Root JSON Schema bundle
 // ---------------------------------------------------------------------------
 
-/// Root bundle exposing every Mana envelope and canonical payload type (v1.0 + v1.1)
+/// Root bundle exposing every Mana envelope and canonical payload type (v1.0 + v1.1 + v1.2)
 /// in a single JSON Schema document (`schemas/protocol.schema.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ProtocolSchemaBundle {
@@ -615,4 +682,6 @@ pub struct ProtocolSchemaBundle {
     pub list_mcp_tools_params: ListMcpToolsParams,
     pub mcp_tool_descriptor: McpToolDescriptor,
     pub list_mcp_tools_result: ListMcpToolsResult,
+    pub gui_workflow_phase: GuiWorkflowPhase,
+    pub gui_workflow_progress_params: GuiWorkflowProgressParams,
 }

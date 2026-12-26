@@ -155,6 +155,7 @@ pub struct AudioPipeline<S, V, W> {
     barge_in_cooldown_remaining: usize,
     barge_in_speech_frames: usize,
     barge_in_peak_rms: f32,
+    last_rms: f32,
 }
 
 impl<S, V, W> AudioPipeline<S, V, W>
@@ -193,6 +194,7 @@ where
             barge_in_cooldown_remaining: 0,
             barge_in_speech_frames: 0,
             barge_in_peak_rms: 0.0,
+            last_rms: 0.0,
         }
     }
 
@@ -214,8 +216,31 @@ where
         self.reset_barge_in_counters();
         self.activity_elapsed_samples = 0;
         self.barge_in_cooldown_remaining = 0;
+        self.last_rms = 0.0;
         self.vad.reset();
         self.wake.reset();
+    }
+
+    /// Hot-reloads the barge-in configuration on the live pipeline.
+    ///
+    /// Recomputes grace and cooldown durations in samples using the pipeline's sample rate.
+    /// If barge-in is disabled by the new configuration, pending consecutive-speech counters
+    /// are cleared immediately.
+    pub fn set_barge_in_config(&mut self, config: BargeInConfig) {
+        self.barge_in_grace_samples = self.config.ms_to_samples(config.grace_ms);
+        self.barge_in_cooldown_samples = self.config.ms_to_samples(config.cooldown_ms);
+        self.barge_in_cooldown_remaining = self
+            .barge_in_cooldown_remaining
+            .min(self.barge_in_cooldown_samples);
+        if !config.enabled {
+            self.reset_barge_in_counters();
+        }
+        self.config.barge_in = config;
+    }
+
+    /// Normalized RMS energy (`[0.0, 1.0]`) of the most recently processed audio frame.
+    pub fn last_rms(&self) -> f32 {
+        self.last_rms
     }
 
     /// Updates the host-reported assistant activity governing barge-in monitoring.
@@ -271,6 +296,22 @@ where
         self.enter_recording_state();
     }
 
+    /// Manually kicks the pipeline into [`PipelineState::RecordingUtterance`] (push-to-talk /
+    /// wake test) and returns a synthetic [`PipelineEvent::WakeDetected`] event.
+    ///
+    /// Returns `None` if the pipeline is currently [`PipelineState::Idle`] or already
+    /// [`PipelineState::RecordingUtterance`].
+    pub fn trigger_manual_wake(&mut self) -> Option<PipelineEvent> {
+        if self.state != PipelineState::WaitingForWake {
+            return None;
+        }
+        self.trigger_manual_listen();
+        Some(PipelineEvent::WakeDetected(WakeDetection {
+            wake_word: "manual".to_string(),
+            confidence: 1.0,
+        }))
+    }
+
     /// Current state of the pipeline state machine.
     pub fn state(&self) -> PipelineState {
         self.state
@@ -318,6 +359,18 @@ where
 
     /// Processes a single frame from the audio source and returns an event if a transition fired.
     pub fn poll(&mut self) -> Result<Option<PipelineEvent>, AudioError> {
+        self.poll_with(|_| {})
+    }
+
+    /// Processes a single frame from the audio source, invoking `before_process` immediately
+    /// after the frame arrives and before state-machine evaluation.
+    ///
+    /// This lets background runtimes apply concurrent host updates (activity changes, hot-reloaded
+    /// barge-in config, manual wake, or stop requests) to the arriving frame with zero lag.
+    pub fn poll_with<F>(&mut self, before_process: F) -> Result<Option<PipelineEvent>, AudioError>
+    where
+        F: FnOnce(&mut Self),
+    {
         if self.state == PipelineState::Idle {
             return Ok(None);
         }
@@ -326,13 +379,22 @@ where
             return Ok(Some(self.handle_eof()));
         };
 
+        before_process(self);
+
+        if self.state == PipelineState::Idle {
+            return Ok(None);
+        }
+
+        let rms = compute_rms(&frame);
+        self.last_rms = rms;
+
         let in_cooldown = self.barge_in_cooldown_remaining > 0;
         self.barge_in_cooldown_remaining =
             self.barge_in_cooldown_remaining.saturating_sub(frame.len());
 
         match self.state {
             PipelineState::Idle => Ok(None),
-            PipelineState::WaitingForWake => self.process_waiting_frame(&frame, in_cooldown),
+            PipelineState::WaitingForWake => self.process_waiting_frame(&frame, rms, in_cooldown),
             PipelineState::RecordingUtterance => Ok(self.process_recording_frame(&frame)),
         }
     }
@@ -352,12 +414,13 @@ where
     fn process_waiting_frame(
         &mut self,
         frame: &[i16],
+        rms: f32,
         in_cooldown: bool,
     ) -> Result<Option<PipelineEvent>, AudioError> {
         self.pre_roll.push_slice(frame);
 
         if self.is_barge_in_monitoring() {
-            return Ok(self.process_barge_in_frame(frame, in_cooldown));
+            return Ok(self.process_barge_in_frame(frame, rms, in_cooldown));
         }
 
         if let Some(detection) = self.wake.detect(frame)? {
@@ -378,6 +441,7 @@ where
     fn process_barge_in_frame(
         &mut self,
         frame: &[i16],
+        rms: f32,
         in_cooldown: bool,
     ) -> Option<PipelineEvent> {
         let in_grace = self.activity_elapsed_samples < self.barge_in_grace_samples;
@@ -388,7 +452,6 @@ where
             return None;
         }
 
-        let rms = compute_rms(frame);
         let base_threshold = self
             .vad
             .energy_threshold()

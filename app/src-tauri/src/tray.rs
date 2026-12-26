@@ -2,7 +2,7 @@ use crate::AppState;
 use mana_protocol::InterruptReason;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 pub const MENU_TOGGLE_LISTEN: &str = "toggle_listen";
 pub const MENU_KILL_SWITCH: &str = "kill_switch";
@@ -35,14 +35,35 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_TOGGLE_LISTEN => {
-                let state = app.state::<AppState>();
-                let next = !state
-                    .listening
-                    .load(std::sync::atomic::Ordering::SeqCst);
-                state
-                    .listening
-                    .store(next, std::sync::atomic::Ordering::SeqCst);
-                let _ = app.emit("listening-changed", next);
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    if state.audio_runtime.status().running {
+                        crate::stop_audio_capture(
+                            &handle,
+                            &state.audio_runtime,
+                            &state.listening,
+                        );
+                    } else {
+                        let preferred_mic = {
+                            let cfg = state.settings.lock().await;
+                            let mic = cfg.microphone.trim();
+                            if mic.is_empty() || mic.eq_ignore_ascii_case("default") {
+                                None
+                            } else {
+                                Some(mic.to_string())
+                            }
+                        };
+                        let _ = crate::start_audio_capture(
+                            handle.clone(),
+                            state.sidecar.clone(),
+                            state.audio_runtime.clone(),
+                            state.listening.clone(),
+                            preferred_mic,
+                        )
+                        .await;
+                    }
+                });
             }
             MENU_KILL_SWITCH => {
                 let handle = app.clone();
@@ -64,6 +85,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let state = handle.state::<AppState>();
+                    crate::shutdown_input_guards(&state);
                     state.sidecar.shutdown().await;
                     handle.exit(0);
                 });

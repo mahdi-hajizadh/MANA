@@ -1,18 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  getAudioRuntimeStatus,
+  getInputGuardStatus,
   getMcpStatus,
   getSettings,
   getSystemStatus,
   listMcpTools,
   listMicrophones,
   restartSidecar,
+  safeListen,
   saveSettings,
   sendTextCommand,
   toggleListening,
 } from "../tauri";
 import type {
   AppSettings,
+  AssistantActivity,
   AudioDevice,
+  AudioRuntimeStatus,
+  InputGuardStatus,
   McpServerConfig,
   McpServerStatus,
   McpToolDescriptor,
@@ -21,6 +27,13 @@ import type {
 } from "../types";
 import { ModelManager } from "./ModelManager";
 import { Orb } from "./Orb";
+
+const ACTIVITY_LABELS: Record<AssistantActivity, string> = {
+  Idle: "آماده (Idle)",
+  Listening: "در حال شنیدن (Listening)",
+  Speaking: "در حال صحبت (Speaking)",
+  Acting: "در حال اجرا (Acting)",
+};
 
 type SettingsTab =
   | "general"
@@ -66,6 +79,11 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
   const [tab, setTab] = useState<SettingsTab>("general");
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [audioStatus, setAudioStatus] = useState<AudioRuntimeStatus | null>(
+    null,
+  );
+  const [inputGuardStatus, setInputGuardStatus] =
+    useState<InputGuardStatus | null>(null);
   const [mics, setMics] = useState<AudioDevice[]>([]);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -98,8 +116,14 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
   }, []);
 
   const refreshStatus = useCallback(async () => {
-    const st = await getSystemStatus();
+    const [st, audioSt, guardSt] = await Promise.all([
+      getSystemStatus(),
+      getAudioRuntimeStatus(),
+      getInputGuardStatus(),
+    ]);
     setStatus(st);
+    setAudioStatus(audioSt);
+    setInputGuardStatus(guardSt);
   }, []);
 
   const refreshMcp = useCallback(async () => {
@@ -122,13 +146,30 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
   }, []);
 
   useEffect(() => {
-    void Promise.all([getSettings(), getSystemStatus(), listMicrophones()]).then(
-      ([cfg, st, devices]) => {
-        setSettings(cfg);
-        setStatus(st);
-        setMics(devices);
-      },
-    );
+    void Promise.all([
+      getSettings(),
+      getSystemStatus(),
+      listMicrophones(),
+      getAudioRuntimeStatus(),
+      getInputGuardStatus(),
+    ]).then(([cfg, st, devices, audioSt, guardSt]) => {
+      setSettings(cfg);
+      setStatus(st);
+      setMics(devices);
+      setAudioStatus(audioSt);
+      setInputGuardStatus(guardSt);
+    });
+
+    let unlisten: (() => void) | null = null;
+    void safeListen<AudioRuntimeStatus>("audio-status", (next) => {
+      setAudioStatus(next);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    return () => {
+      if (unlisten) unlisten();
+    };
   }, []);
 
   useEffect(() => {
@@ -143,6 +184,12 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
     try {
       const saved = await saveSettings(next);
       setSettings(saved);
+      void Promise.all([getAudioRuntimeStatus(), getInputGuardStatus()])
+        .then(([audioSt, guardSt]) => {
+          setAudioStatus(audioSt);
+          setInputGuardStatus(guardSt);
+        })
+        .catch(() => {});
       showNotice(successMessage, "ok");
       return saved;
     } catch (err) {
@@ -178,6 +225,167 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
   async function handleToggleListening() {
     const next = await toggleListening();
     setStatus((prev) => (prev ? { ...prev, listening: next } : prev));
+    void getAudioRuntimeStatus()
+      .then((audioSt) => setAudioStatus(audioSt))
+      .catch(() => {});
+  }
+
+  function renderRuntimeCards() {
+    const rmsPct = audioStatus
+      ? Math.min(100, Math.max(0, Math.round(audioStatus.last_rms * 100)))
+      : 0;
+    const escCap = inputGuardStatus?.escape_capability;
+
+    return (
+      <div className="runtime-cards-grid">
+        <div className="runtime-card">
+          <div className="runtime-card__head">
+            <div>
+              <strong>وضعیت زنده صوت (Audio Runtime)</strong>
+              <div className="muted small">
+                بکند: <span dir="ltr">{audioStatus?.backend ?? "نامشخص"}</span>
+              </div>
+            </div>
+            <div className="runtime-card__badges">
+              <span
+                className={`badge ${audioStatus?.listening ? "badge--downloaded" : audioStatus?.running ? "badge--downloading" : "badge--paused"}`}
+              >
+                {audioStatus?.listening
+                  ? "در حال شنود"
+                  : audioStatus?.running
+                    ? "آماده"
+                    : "متوقف"}
+              </span>
+            </div>
+          </div>
+
+          <div className="runtime-card__rows">
+            <div className="runtime-kv">
+              <span className="muted small">دستگاه ورودی</span>
+              <span className="small">
+                {audioStatus?.device_name || "پیش‌فرض سیستم"}
+              </span>
+            </div>
+            <div className="runtime-kv">
+              <span className="muted small">وضعیت دستیار</span>
+              <span className="small">
+                {audioStatus
+                  ? ACTIVITY_LABELS[audioStatus.activity]
+                  : "—"}
+              </span>
+            </div>
+            <div className="runtime-kv">
+              <span className="muted small">تشخیص قطع مکالمه (Barge-in)</span>
+              <span
+                className={`badge ${audioStatus?.barge_in_enabled ? "badge--downloaded" : "badge--not_downloaded"}`}
+              >
+                {audioStatus?.barge_in_enabled ? "فعال" : "غیرفعال"}
+              </span>
+            </div>
+          </div>
+
+          <div className="rms-meter">
+            <div className="range-row">
+              <span className="muted small">سطح لحظه‌ای صدا (RMS)</span>
+              <span className="small accent" dir="ltr">
+                {audioStatus ? audioStatus.last_rms.toFixed(3) : "0.000"}
+              </span>
+            </div>
+            <div className="rms-meter__track" aria-hidden="true">
+              <div
+                className="rms-meter__fill"
+                style={{ width: `${rmsPct}%` }}
+              />
+            </div>
+          </div>
+
+          {audioStatus?.last_error && (
+            <div className="model-card__error">{audioStatus.last_error}</div>
+          )}
+
+          <div className="runtime-card__actions">
+            <button
+              type="button"
+              className={`btn btn--sm ${audioStatus?.listening || status?.listening ? "btn--danger" : "btn--primary"}`}
+              onClick={() => void handleToggleListening()}
+            >
+              {audioStatus?.listening || status?.listening
+                ? "توقف شنود"
+                : "شروع شنود"}
+            </button>
+          </div>
+        </div>
+
+        <div className="runtime-card">
+          <div className="runtime-card__head">
+            <div>
+              <strong>نگهبان ورودی سیستم‌عامل (OS Input Guard)</strong>
+              <div className="muted small">
+                پایش کلید Esc × 2 و کنترل دستی ماوس
+              </div>
+            </div>
+            <span
+              className={`badge ${escCap?.kind === "native_os_hook" ? "badge--downloaded" : "badge--paused"}`}
+            >
+              {escCap?.kind === "native_os_hook"
+                ? "قلاب سراسری (Native)"
+                : "حالت پشتیبان پنجره"}
+            </span>
+          </div>
+
+          {escCap?.kind === "native_os_hook" ? (
+            <div className="runtime-card__rows">
+              <div className="runtime-kv">
+                <span className="muted small">بکند قلاب Esc × 2</span>
+                <code className="small" dir="ltr">
+                  {escCap.backend}
+                </code>
+              </div>
+              <div className="runtime-kv">
+                <span className="muted small">وضعیت پایش سراسری</span>
+                <span
+                  className={`badge ${inputGuardStatus?.escape_monitor_running ? "badge--downloaded" : "badge--paused"}`}
+                >
+                  {inputGuardStatus?.escape_monitor_running ? "در حال اجرا" : "متوقف"}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="muted small runtime-card__reason">
+              {escCap?.reason ??
+                "در حال بررسی قابلیت شنود سراسری کلید Esc…"}
+            </div>
+          )}
+
+          <div className="divider" />
+
+          <div className="runtime-card__rows">
+            <div className="runtime-kv">
+              <span className="muted small">توقف با حرکت دستی ماوس</span>
+              <div className="runtime-card__badges">
+                <span
+                  className={`badge ${inputGuardStatus?.mouse_override_enabled ? "badge--downloaded" : "badge--not_downloaded"}`}
+                >
+                  {inputGuardStatus?.mouse_override_enabled ? "فعال" : "غیرفعال"}
+                </span>
+                {inputGuardStatus?.mouse_override_active && (
+                  <span className="badge badge--downloading">در حال محافظت</span>
+                )}
+              </div>
+            </div>
+            <div className="runtime-kv">
+              <span className="muted small">آستانه حساسیت حرکت ماوس</span>
+              <span className="small" dir="ltr">
+                {inputGuardStatus?.mouse_override_threshold_px ??
+                  settings?.vision.mouse_override_threshold_px ??
+                  45}
+                px
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   async function handleQuickCommand(e: React.FormEvent) {
@@ -664,6 +872,10 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
                 />
               </label>
             </div>
+
+            <div className="divider" />
+            <h3>وضعیت زنده صوت و نگهبان ورودی سیستم</h3>
+            {renderRuntimeCards()}
           </section>
         )}
 
@@ -956,6 +1168,111 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
                   })
                 }
               />
+            </label>
+
+            <div className="divider" />
+            <h3>گردش‌کار خودکار چندمرحله‌ای و کنترل دستی ماوس</h3>
+
+            <div className="field-grid">
+              <label className="field">
+                <span>حداکثر گام‌های خودکار (max_gui_steps)</span>
+                <input
+                  type="number"
+                  dir="ltr"
+                  min={1}
+                  max={20}
+                  step={1}
+                  value={settings.vision.max_gui_steps}
+                  onChange={(e) => {
+                    const val = Math.min(
+                      20,
+                      Math.max(1, Math.round(Number(e.target.value) || 8)),
+                    );
+                    setSettings({
+                      ...settings,
+                      vision: { ...settings.vision, max_gui_steps: val },
+                    });
+                  }}
+                />
+                <span className="muted small">محدوده مجاز: ۱ تا ۲۰ گام</span>
+              </label>
+
+              <label className="field">
+                <span>تاخیر بین گام‌ها برای مشاهده مجدد (ms)</span>
+                <input
+                  type="number"
+                  dir="ltr"
+                  min={0}
+                  max={3000}
+                  step={50}
+                  value={settings.vision.step_delay_ms}
+                  onChange={(e) => {
+                    const val = Math.min(
+                      3000,
+                      Math.max(0, Math.round(Number(e.target.value) || 0)),
+                    );
+                    setSettings({
+                      ...settings,
+                      vision: { ...settings.vision, step_delay_ms: val },
+                    });
+                  }}
+                />
+                <span className="muted small">محدوده مجاز: ۰ تا ۳۰۰۰ میلی‌ثانیه</span>
+              </label>
+            </div>
+
+            <label className="toggle-row">
+              <div>
+                <strong>توقف خودکار با حرکت دستی ماوس (Mouse Override)</strong>
+                <div className="muted small">
+                  اگر حین اجرای گردش‌کار گرافیکی ماوس را حرکت دهید، مانا فوراً متوقف می‌شود و کنترل را به شما برمی‌گرداند.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.vision.mouse_override_enabled}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    vision: {
+                      ...settings.vision,
+                      mouse_override_enabled: e.target.checked,
+                    },
+                  })
+                }
+              />
+            </label>
+
+            <label className="field">
+              <div className="range-row">
+                <span>آستانه جابه‌جایی دستی ماوس (px)</span>
+                <span className="accent small" dir="ltr">
+                  {settings.vision.mouse_override_threshold_px}px
+                </span>
+              </div>
+              <input
+                type="range"
+                min={15}
+                max={200}
+                step={5}
+                value={settings.vision.mouse_override_threshold_px}
+                disabled={!settings.vision.mouse_override_enabled}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    vision: {
+                      ...settings.vision,
+                      mouse_override_threshold_px: Math.min(
+                        200,
+                        Math.max(15, Math.round(Number(e.target.value) || 45)),
+                      ),
+                    },
+                  })
+                }
+              />
+              <span className="muted small">
+                محدوده مجاز: ۱۵ تا ۲۰۰ پیکسل (پیش‌فرض: ۴۵ پیکسل).
+              </span>
             </label>
           </section>
         )}
@@ -1305,6 +1622,9 @@ export function SettingsView({ onOpenOnboarding }: SettingsViewProps) {
             {status.sidecar.last_error && (
               <div className="alert alert--error">{status.sidecar.last_error}</div>
             )}
+
+            <h3>وضعیت زنده صوت و نگهبان ورودی سیستم</h3>
+            {renderRuntimeCards()}
 
             <h3>قابلیت‌های پلتفرم</h3>
             <div className="cap-grid">

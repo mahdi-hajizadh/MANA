@@ -1,4 +1,5 @@
 use mana_audio::{BargeInConfig, KillSwitchConfig};
+use mana_platform::{MouseOverrideConfig, DEFAULT_GRACE_AFTER_AGENT_MOVE_MS};
 use mana_protocol::{ConfigUpdateParams, McpServerConfig, VisionConfig};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -133,6 +134,14 @@ impl AppSettings {
             wake_word: self.wake_word.clone(),
             vision: Some(self.vision.clone()),
             mcp_servers: Some(self.mcp_servers.clone()),
+        }
+    }
+
+    pub fn mouse_override_config(&self) -> MouseOverrideConfig {
+        MouseOverrideConfig {
+            enabled: self.vision.mouse_override_enabled,
+            threshold_px: self.vision.mouse_override_threshold_px,
+            grace_after_agent_move_ms: DEFAULT_GRACE_AFTER_AGENT_MOVE_MS,
         }
     }
 }
@@ -287,6 +296,10 @@ mod tests {
                 max_image_width: 1024,
                 dry_run_gui_actions: true,
                 ocr_fallback: false,
+                max_gui_steps: 10,
+                step_delay_ms: 600,
+                mouse_override_enabled: true,
+                mouse_override_threshold_px: 55,
             },
             mcp_servers: vec![
                 McpServerConfig {
@@ -353,5 +366,60 @@ mod tests {
         assert_eq!(loaded.barge_in.grace_ms, BargeInConfig::default().grace_ms);
         assert!(loaded.kill_switch.enabled);
         assert_eq!(loaded.kill_switch.window_ms, 500);
+    }
+
+    #[test]
+    fn v1_1_settings_json_deserializes_with_v1_2_defaults() {
+        let v1_1_json = r#"{
+            "onboarding_completed": true,
+            "vision": {
+                "enabled": true,
+                "provider": "ollama",
+                "base_url": "http://127.0.0.1:11434",
+                "model": "qwen2.5vl:7b",
+                "api_key": null,
+                "timeout_s": 30.0,
+                "max_image_width": 1280,
+                "dry_run_gui_actions": true,
+                "ocr_fallback": true
+            }
+        }"#;
+        let loaded: AppSettings = serde_json::from_str(v1_1_json).unwrap();
+        assert_eq!(loaded.vision.max_gui_steps, 8);
+        assert_eq!(loaded.vision.step_delay_ms, 450);
+        assert!(loaded.vision.mouse_override_enabled);
+        assert_eq!(loaded.vision.mouse_override_threshold_px, 45);
+
+        let guard_cfg = loaded.mouse_override_config();
+        assert!(guard_cfg.enabled);
+        assert_eq!(guard_cfg.threshold_px, 45);
+        assert_eq!(
+            guard_cfg.grace_after_agent_move_ms,
+            DEFAULT_GRACE_AFTER_AGENT_MOVE_MS
+        );
+    }
+
+    #[test]
+    fn v1_2_vision_fields_propagate_to_config_update_and_guard_config() {
+        let cfg = AppSettings {
+            vision: VisionConfig {
+                max_gui_steps: 12,
+                step_delay_ms: 750,
+                mouse_override_enabled: false,
+                mouse_override_threshold_px: 80,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let update = cfg.to_config_update();
+        let vision = update.vision.expect("vision config must be present");
+        assert_eq!(vision.max_gui_steps, 12);
+        assert_eq!(vision.step_delay_ms, 750);
+        assert!(!vision.mouse_override_enabled);
+        assert_eq!(vision.mouse_override_threshold_px, 80);
+
+        let guard_cfg = cfg.mouse_override_config();
+        assert!(!guard_cfg.enabled);
+        assert_eq!(guard_cfg.threshold_px, 80);
     }
 }

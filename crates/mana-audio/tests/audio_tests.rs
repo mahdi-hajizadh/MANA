@@ -1,12 +1,15 @@
 use mana_audio::{
     compute_rms, compute_zcr, decode_base64, encode_base64, encode_pcm16_base64,
-    le_bytes_to_pcm16, list_input_devices, noise_frame, pcm16_to_le_bytes, silence_frame,
-    sine_wave_frame, speech_like_frame, AssistantActivity, AudioPipeline, BargeInConfig,
-    CaptureBackend, EnergyVad, EnergyVadConfig, FallbackWakeEngine, KillSwitchConfig,
-    KillSwitchDetector, MockAudioSource, MockWakeEngine, PcmRingBuffer, PipelineConfig,
-    PipelineEvent, PipelineState, SubprocessAudioSource, VadEngine, WakeWordEngine, CHANNELS,
-    FRAME_SAMPLES, SAMPLE_RATE,
+    le_bytes_to_pcm16, list_input_devices, noise_frame, open_default_capture_source,
+    pcm16_to_le_bytes, silence_frame, sine_wave_frame, speech_like_frame, AssistantActivity,
+    AudioError, AudioPipeline, AudioRuntimeController, AudioRuntimeStatus, AudioSource,
+    BargeInConfig, CaptureBackend, EnergyVad, EnergyVadConfig, FallbackWakeEngine,
+    KillSwitchConfig, KillSwitchDetector, MockAudioSource, MockWakeEngine, PcmRingBuffer,
+    PipelineConfig, PipelineEvent, PipelineState, SubprocessAudioSource, VadEngine,
+    WakeWordEngine, CHANNELS, FRAME_SAMPLES, SAMPLE_RATE,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -767,4 +770,429 @@ fn kill_switch_detector_handles_double_tap_windows_keys_and_reset() {
     assert!(inst_ks.record_key_at("Escape", t0 + Duration::from_millis(250)));
     assert!(!inst_ks.record_tap_at(t0 + Duration::from_millis(300)));
     assert!(!inst_ks.record_tap_at(t0 + Duration::from_millis(900)));
+}
+
+// ---------------------------------------------------------------------------
+// Live AudioRuntimeController tests
+// ---------------------------------------------------------------------------
+
+struct ChannelAudioSource {
+    rx: mpsc::Receiver<Vec<i16>>,
+    stop_flag: Arc<AtomicBool>,
+    device_name: String,
+}
+
+impl ChannelAudioSource {
+    fn new(device_name: impl Into<String>) -> (Self, mpsc::Sender<Vec<i16>>) {
+        let (tx, rx) = mpsc::channel();
+        (
+            Self {
+                rx,
+                stop_flag: Arc::new(AtomicBool::new(false)),
+                device_name: device_name.into(),
+            },
+            tx,
+        )
+    }
+}
+
+impl AudioSource for ChannelAudioSource {
+    fn next_frame(&mut self) -> Result<Option<Vec<i16>>, AudioError> {
+        loop {
+            if self.stop_flag.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            match self.rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(frame) => return Ok(Some(frame)),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+            }
+        }
+    }
+
+    fn sample_rate(&self) -> u32 {
+        SAMPLE_RATE
+    }
+
+    fn device_name(&self) -> &str {
+        &self.device_name
+    }
+
+    fn stop_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        let flag = Arc::clone(&self.stop_flag);
+        Some(Arc::new(move || {
+            flag.store(true, Ordering::Release);
+        }))
+    }
+}
+
+struct FailingAudioSource {
+    message: String,
+}
+
+impl AudioSource for FailingAudioSource {
+    fn next_frame(&mut self) -> Result<Option<Vec<i16>>, AudioError> {
+        Err(AudioError::Capture(self.message.clone()))
+    }
+
+    fn sample_rate(&self) -> u32 {
+        SAMPLE_RATE
+    }
+
+    fn device_name(&self) -> &str {
+        "failing-mic"
+    }
+}
+
+fn recv_event_timeout(rx: &mpsc::Receiver<PipelineEvent>, timeout: Duration) -> PipelineEvent {
+    rx.recv_timeout(timeout)
+        .unwrap_or_else(|err| panic!("timed out waiting for PipelineEvent: {err}"))
+}
+
+fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if pred() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    pred()
+}
+
+#[test]
+fn pipeline_supports_hot_reload_barge_in_and_manual_wake() {
+    let speech = speech_like_frame(FRAME_SAMPLES, 10_000, SAMPLE_RATE, 0);
+    let silence = silence_frame(FRAME_SAMPLES);
+    let frames = vec![
+        silence.clone(), // 0: pre-roll
+        speech.clone(),  // 1: suppressed when barge-in disabled
+        speech.clone(),  // 2: triggers barge-in once hot-reloaded enabled (min_speech_frames = 1)
+        silence.clone(), // 3: trailing silence 1
+        silence.clone(), // 4: trailing silence 2 -> UtteranceCaptured
+        silence.clone(), // 5: manual wake captures speech
+        speech,          // 6
+        silence.clone(), // 7
+        silence,         // 8 -> UtteranceCaptured
+    ];
+
+    let source = MockAudioSource::from_frames(frames);
+    let vad = EnergyVad::new(EnergyVadConfig {
+        speech_hangover_frames: 0,
+        ..Default::default()
+    });
+    let wake = FallbackWakeEngine::default();
+    let config = PipelineConfig {
+        pre_roll_ms: 80,
+        silence_end_ms: 160,
+        barge_in: BargeInConfig {
+            enabled: false,
+            min_speech_frames: 3,
+            grace_ms: 0,
+            cooldown_ms: 0,
+            auto_capture_utterance: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut pipeline = AudioPipeline::new(source, vad, wake, config);
+    // Manual wake while Idle returns None.
+    assert!(pipeline.trigger_manual_wake().is_none());
+
+    pipeline.start();
+    pipeline.set_assistant_activity(AssistantActivity::Speaking);
+    assert!(pipeline.poll().unwrap().is_none()); // frame 0
+    assert!(pipeline.poll().unwrap().is_none()); // frame 1 (disabled)
+    assert!(pipeline.last_rms() > 0.1);
+
+    // Hot-reload barge-in config mid-stream.
+    pipeline.set_barge_in_config(BargeInConfig {
+        enabled: true,
+        min_speech_frames: 1,
+        grace_ms: 0,
+        cooldown_ms: 0,
+        auto_capture_utterance: true,
+        ..Default::default()
+    });
+    assert!(pipeline.is_barge_in_monitoring());
+    assert!(matches!(
+        pipeline.poll().unwrap(),
+        Some(PipelineEvent::BargeInDetected { .. })
+    ));
+    // Finish interrupting utterance.
+    assert!(matches!(
+        pipeline.next_event().unwrap(),
+        PipelineEvent::UtteranceCaptured { .. }
+    ));
+
+    // Manual wake returns synthetic WakeDetected and blocks duplicate trigger while recording.
+    match pipeline.trigger_manual_wake() {
+        Some(PipelineEvent::WakeDetected(det)) => {
+            assert_eq!(det.wake_word, "manual");
+            assert!((det.confidence - 1.0).abs() < 1e-5);
+        }
+        other => panic!("expected manual WakeDetected, got {other:?}"),
+    }
+    assert!(pipeline.trigger_manual_wake().is_none());
+    assert_eq!(pipeline.state(), PipelineState::RecordingUtterance);
+    assert!(matches!(
+        pipeline.next_event().unwrap(),
+        PipelineEvent::UtteranceCaptured { .. }
+    ));
+}
+
+#[test]
+fn audio_runtime_controller_emits_wake_barge_in_and_utterance_with_mock_source() {
+    let config = PipelineConfig {
+        pre_roll_ms: 80,
+        silence_end_ms: 240, // 3 silence frames (tolerates default EnergyVad hangover = 2 -> 5 silence frames)
+        barge_in: BargeInConfig {
+            enabled: true,
+            min_speech_frames: 2,
+            grace_ms: 0,
+            cooldown_ms: 0,
+            auto_capture_utterance: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let controller = AudioRuntimeController::new(config);
+    // Idle status check
+    let idle = controller.status();
+    assert!(!idle.running);
+    assert!(!idle.listening);
+    assert_eq!(idle.backend, "unavailable");
+    assert_eq!(idle.activity, AssistantActivity::Idle);
+    assert!(idle.barge_in_enabled);
+    assert!(idle.last_error.is_none());
+    assert!(!controller.force_trigger_wake());
+
+    let (source, tx) = ChannelAudioSource::new("mock-live-mic");
+    let (evt_tx, evt_rx) = mpsc::channel();
+    controller
+        .start_with_source(
+            Box::new(source),
+            "mock".to_string(),
+            None,
+            move |evt| {
+                let _ = evt_tx.send(evt);
+            },
+        )
+        .expect("start_with_source should succeed");
+
+    let running = controller.status();
+    assert!(running.running);
+    assert!(running.listening);
+    assert_eq!(running.backend, "mock");
+    assert_eq!(running.device_name.as_deref(), Some("mock-live-mic"));
+    assert!(running.last_error.is_none());
+
+    // 1. Trigger manual push-to-talk wake and capture an utterance.
+    assert!(controller.force_trigger_wake());
+    tx.send(silence_frame(FRAME_SAMPLES)).unwrap();
+    match recv_event_timeout(&evt_rx, Duration::from_secs(2)) {
+        PipelineEvent::WakeDetected(det) => assert_eq!(det.wake_word, "manual"),
+        other => panic!("expected WakeDetected, got {other:?}"),
+    }
+    tx.send(speech_like_frame(FRAME_SAMPLES, 10_000, SAMPLE_RATE, 0))
+        .unwrap();
+    tx.send(speech_like_frame(
+        FRAME_SAMPLES,
+        10_000,
+        SAMPLE_RATE,
+        FRAME_SAMPLES,
+    ))
+    .unwrap();
+    for _ in 0..6 {
+        tx.send(silence_frame(FRAME_SAMPLES)).unwrap();
+    }
+    match recv_event_timeout(&evt_rx, Duration::from_secs(2)) {
+        PipelineEvent::UtteranceCaptured {
+            samples,
+            duration_ms,
+            ..
+        } => {
+            assert!(samples.len() >= 2 * FRAME_SAMPLES);
+            assert!(duration_ms > 0);
+        }
+        other => panic!("expected UtteranceCaptured, got {other:?}"),
+    }
+
+    // 2. Switch activity to Speaking and verify live VAD barge-in fires & captures utterance.
+    controller.set_assistant_activity(AssistantActivity::Speaking);
+    assert_eq!(controller.status().activity, AssistantActivity::Speaking);
+    let loud_1 = speech_like_frame(FRAME_SAMPLES, 10_000, SAMPLE_RATE, 0);
+    let loud_2 = speech_like_frame(FRAME_SAMPLES, 11_000, SAMPLE_RATE, FRAME_SAMPLES);
+    let expected_last_rms = compute_rms(&loud_2);
+    tx.send(loud_1).unwrap();
+    tx.send(loud_2).unwrap();
+    match recv_event_timeout(&evt_rx, Duration::from_secs(2)) {
+        PipelineEvent::BargeInDetected {
+            peak_rms,
+            speech_frames,
+        } => {
+            assert_eq!(speech_frames, 2);
+            assert!(peak_rms > 0.1);
+        }
+        other => panic!("expected BargeInDetected, got {other:?}"),
+    }
+    assert!(
+        (controller.status().last_rms - expected_last_rms).abs() < 1e-4,
+        "expected last_rms ~{expected_last_rms}, got {}",
+        controller.status().last_rms
+    );
+    for _ in 0..6 {
+        tx.send(silence_frame(FRAME_SAMPLES)).unwrap();
+    }
+    assert!(matches!(
+        recv_event_timeout(&evt_rx, Duration::from_secs(2)),
+        PipelineEvent::UtteranceCaptured { .. }
+    ));
+
+    // 3. Hot-reload barge-in config (disable -> no barge-in, re-enable with 1 frame -> fires).
+    controller.update_barge_in_config(BargeInConfig {
+        enabled: false,
+        ..Default::default()
+    });
+    assert!(!controller.status().barge_in_enabled);
+    controller.set_assistant_activity(AssistantActivity::Speaking);
+    for _ in 0..4 {
+        tx.send(speech_like_frame(FRAME_SAMPLES, 10_000, SAMPLE_RATE, 0))
+            .unwrap();
+    }
+    assert!(
+        evt_rx.recv_timeout(Duration::from_millis(120)).is_err(),
+        "barge-in should be suppressed after live disable"
+    );
+
+    controller.update_barge_in_config(BargeInConfig {
+        enabled: true,
+        min_speech_frames: 1,
+        grace_ms: 0,
+        cooldown_ms: 0,
+        auto_capture_utterance: false,
+        ..Default::default()
+    });
+    assert!(controller.status().barge_in_enabled);
+    controller.set_assistant_activity(AssistantActivity::Acting);
+    tx.send(speech_like_frame(FRAME_SAMPLES, 10_000, SAMPLE_RATE, 0))
+        .unwrap();
+    match recv_event_timeout(&evt_rx, Duration::from_secs(2)) {
+        PipelineEvent::BargeInDetected { speech_frames, .. } => assert_eq!(speech_frames, 1),
+        other => panic!("expected BargeInDetected after live re-enable, got {other:?}"),
+    }
+
+    // 4. Clean stop() and idempotency.
+    controller.stop();
+    controller.stop();
+    let stopped = controller.status();
+    assert!(!stopped.running);
+    assert!(!stopped.listening);
+    assert_eq!(stopped.activity, AssistantActivity::Idle);
+    assert!(!controller.force_trigger_wake());
+}
+
+#[test]
+fn audio_runtime_controller_runs_mock_audio_source_and_mock_wake_engine() {
+    let frames = vec![
+        silence_frame(FRAME_SAMPLES),
+        speech_like_frame(FRAME_SAMPLES, 10_000, SAMPLE_RATE, 0),
+        speech_like_frame(FRAME_SAMPLES, 10_000, SAMPLE_RATE, FRAME_SAMPLES),
+        silence_frame(FRAME_SAMPLES),
+        silence_frame(FRAME_SAMPLES),
+        silence_frame(FRAME_SAMPLES),
+        silence_frame(FRAME_SAMPLES),
+        silence_frame(FRAME_SAMPLES),
+    ];
+
+    let controller = AudioRuntimeController::new(PipelineConfig {
+        pre_roll_ms: 80,
+        silence_end_ms: 160,
+        ..Default::default()
+    });
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let events_sink = Arc::clone(&events);
+
+    controller
+        .start_with_engines(
+            Box::new(MockAudioSource::from_frames(frames)),
+            Box::new(EnergyVad::new(EnergyVadConfig {
+                speech_hangover_frames: 0,
+                ..Default::default()
+            })),
+            Box::new(MockWakeEngine::on_frame_indices("hey_mana", 0.94, [0])),
+            "mock".to_string(),
+            Some("test-mock".to_string()),
+            move |evt| {
+                events_sink.lock().unwrap().push(evt);
+            },
+        )
+        .unwrap();
+
+    assert!(wait_until(Duration::from_secs(2), || !controller
+        .status()
+        .running));
+
+    let captured = events.lock().unwrap();
+    assert!(matches!(
+        captured.first(),
+        Some(PipelineEvent::WakeDetected(det)) if det.wake_word == "hey_mana"
+    ));
+    assert!(captured
+        .iter()
+        .any(|e| matches!(e, PipelineEvent::UtteranceCaptured { .. })));
+    assert!(matches!(captured.last(), Some(PipelineEvent::EndOfStream)));
+
+    let final_status: AudioRuntimeStatus = controller.status();
+    assert!(!final_status.running);
+    assert!(!final_status.listening);
+    assert!(final_status.last_error.is_none());
+    fn assert_serde<T: serde::Serialize + serde::de::DeserializeOwned>() {}
+    assert_serde::<AudioRuntimeStatus>();
+    assert_eq!(final_status.clone(), final_status);
+}
+
+#[test]
+fn audio_runtime_controller_records_capture_error_and_drops_cleanly() {
+    let controller = AudioRuntimeController::new(PipelineConfig::default());
+    controller
+        .start_with_source(
+            Box::new(FailingAudioSource {
+                message: "mic unplugged".to_string(),
+            }),
+            "mock".to_string(),
+            Some("broken-mic".to_string()),
+            |_| {},
+        )
+        .unwrap();
+
+    assert!(wait_until(Duration::from_secs(2), || !controller
+        .status()
+        .running));
+    let status = controller.status();
+    assert!(!status.running);
+    assert!(!status.listening);
+    assert_eq!(status.device_name.as_deref(), Some("broken-mic"));
+    assert!(status
+        .last_error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("mic unplugged"));
+
+    // Verify Drop stops an active blocking source without hanging.
+    {
+        let drop_controller = AudioRuntimeController::new(PipelineConfig::default());
+        let (source, _tx) = ChannelAudioSource::new("blocking-drop-mic");
+        drop_controller
+            .start_with_source(Box::new(source), "mock".to_string(), None, |_| {})
+            .unwrap();
+        assert!(drop_controller.status().running);
+    }
+
+    // Verify open_default_capture_source never panics on any host environment.
+    if let Ok((_src, backend)) = open_default_capture_source(None) {
+        assert!(!backend.is_empty());
+    }
 }

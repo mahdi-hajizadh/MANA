@@ -126,14 +126,11 @@ def test_tts_cooperative_cancellation_and_piper_abort(tmp_path: Path) -> None:
     with pytest.raises(TtsCancelledError):
         NullTtsProvider().synthesize("سلام", cancel_event=cancel)
 
-    # Real subprocess abort test for PiperTtsProvider
+    # Real cross-platform subprocess abort test for PiperTtsProvider (Windows + POSIX)
     model = tmp_path / "voice.onnx"
     model.write_bytes(b"onnx")
-    fake_bin = tmp_path / "piper"
-    fake_bin.write_text("#!/bin/sh\nsleep 10\n", encoding="utf-8")
-    os.chmod(fake_bin, 0o755)
 
-    provider = PiperTtsProvider(model_path=str(model), piper_bin=str(fake_bin))
+    provider = PiperTtsProvider(model_path=str(model), piper_bin=sys.executable)
     ev = threading.Event()
 
     def _trigger_cancel() -> None:
@@ -144,8 +141,13 @@ def test_tts_cooperative_cancellation_and_piper_abort(tmp_path: Path) -> None:
     t = threading.Thread(target=_trigger_cancel, daemon=True)
     t.start()
     started = time.monotonic()
-    with pytest.raises(TtsCancelledError):
-        provider.synthesize("سلام دنیا", cancel_event=ev)
+    with patch.object(
+        provider,
+        "build_command",
+        return_value=[sys.executable, "-c", "import time; time.sleep(10)"],
+    ):
+        with pytest.raises(TtsCancelledError):
+            provider.synthesize("سلام دنیا", cancel_event=ev)
     elapsed = time.monotonic() - started
     t.join(timeout=2.0)
     assert elapsed < 3.0

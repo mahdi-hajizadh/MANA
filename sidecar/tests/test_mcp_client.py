@@ -40,6 +40,11 @@ from mana_sidecar.mcp_client import (  # noqa: E402
 MOCK_STDIO_SERVER_CODE = r"""
 import json, os, sys, time
 
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
 env_marker = os.environ.get("MANA_TEST_MARKER", "")
 init_proto = ""
 

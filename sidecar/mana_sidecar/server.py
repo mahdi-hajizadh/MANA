@@ -25,6 +25,7 @@ from .protocol import (
     METHOD_CONFIG_UPDATE,
     METHOD_CONFIRM_REQUEST,
     METHOD_CONFIRM_RESPONSE,
+    METHOD_GUI_WORKFLOW_PROGRESS,
     METHOD_HEALTH,
     METHOD_INTERRUPT,
     METHOD_LIST_MCP_TOOLS,
@@ -157,6 +158,7 @@ class SidecarServer:
             vision=self._vision,
             mcp=self._mcp,
             on_visual_annotation=self._emit_visual_annotation,
+            on_gui_workflow_progress=self._emit_gui_workflow_progress,
         )
 
     # ------------------------------------------------------------------
@@ -213,6 +215,9 @@ class SidecarServer:
                 "screen_height": screen_height,
             },
         )
+
+    def _emit_gui_workflow_progress(self, payload: dict[str, Any]) -> None:
+        self.emit_notification(METHOD_GUI_WORKFLOW_PROGRESS, payload)
 
     def _emit_speak(
         self,
@@ -620,15 +625,24 @@ class SidecarServer:
             if turn_cancel.is_set() or self._cancelled.is_set() or brain_reply.intent == "cancelled":
                 return {"handled": True, "reply": "", "intent": "cancelled"}
 
-            if brain_reply.reply:
-                self.emit_overlay_state("speaking", "در حال پاسخ دادن", brain_reply.reply)
-                self._emit_speak(
-                    confirm_id or f"cfm-{uuid.uuid4().hex[:6]}",
-                    brain_reply.reply,
-                    cancel_event=turn_cancel,
-                )
-            if not turn_cancel.is_set() and not self._cancelled.is_set():
-                self.emit_overlay_state("idle", "", "")
+            if brain_reply.awaiting_confirm:
+                self.emit_overlay_state("confirm", "نیاز به تایید", brain_reply.reply)
+                if brain_reply.reply:
+                    self._emit_speak(
+                        confirm_id or f"cfm-{uuid.uuid4().hex[:6]}",
+                        brain_reply.reply,
+                        cancel_event=turn_cancel,
+                    )
+            else:
+                if brain_reply.reply:
+                    self.emit_overlay_state("speaking", "در حال پاسخ دادن", brain_reply.reply)
+                    self._emit_speak(
+                        confirm_id or f"cfm-{uuid.uuid4().hex[:6]}",
+                        brain_reply.reply,
+                        cancel_event=turn_cancel,
+                    )
+                if not turn_cancel.is_set() and not self._cancelled.is_set():
+                    self.emit_overlay_state("idle", "", "")
             return {"handled": True, "reply": brain_reply.reply, "intent": brain_reply.intent}
         finally:
             with self._active_lock:
@@ -675,8 +689,12 @@ class SidecarServer:
         if cancel_actions:
             self._fail_all_pending(f"Interrupted: {reason_raw}")
 
+        had_workflow = self._brain.cancel_active_workflow(
+            reason=reason_raw,
+            clear_annotations=False,
+        )
         had_pending = self._brain.cancel_pending_confirmation(clear_annotations=False)
-        if had_pending and cancelled_actions == 0:
+        if (had_pending or had_workflow) and cancelled_actions == 0:
             cancelled_actions = 1
 
         cleared_annotations = False
@@ -686,6 +704,13 @@ class SidecarServer:
 
         if next_state == "listening":
             self.emit_overlay_state("listening", "گوش می‌دم", "بگو دستورت را")
+        elif reason_raw == "mouse_override":
+            self.emit_overlay_state(
+                next_state,
+                "توقف خودکار",
+                "کنترل ماوس به کاربر بازگردانده شد.",
+                auto_hide_ms=3000,
+            )
         else:
             self.emit_overlay_state(next_state, "", "")
 
@@ -713,6 +738,10 @@ class SidecarServer:
             tts.cancel()
         except Exception:
             pass
+        self._brain.cancel_active_workflow(
+            reason=str(params.get("reason") or "user_cancel"),
+            clear_annotations=False,
+        )
         self._brain.cancel_pending_confirmation(clear_annotations=False)
         if annotations_visible:
             self._emit_visual_annotation("clear", [])

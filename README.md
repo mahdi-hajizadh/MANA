@@ -1,4 +1,4 @@
-# Mana v1.0.0 — Cross-Platform Persian AI Voice Assistant
+# Mana v1.2.0 — Cross-Platform Persian AI Voice Assistant
 
 A single-installer desktop voice assistant for **Windows 10/11 (x64)** and **Linux (x86_64, X11 & Wayland)**, built with **Rust**, **Tauri v2**, **React/TypeScript**, and a standalone **Python AI sidecar** (`faster-whisper`, **Piper TTS**, **Ollama** / **OpenAI-compatible LLMs**).
 
@@ -45,7 +45,10 @@ Native OS Actions (crates/mana-platform: windows-rs / Linux zbus + PipeWire + sy
 ```
 
 ### Key Features
-- **Liquid-glass RTL overlay** with 6 states (`idle`, `listening`, `thinking`, `speaking`, `confirm`, `error`) and interactive confirmation buttons.
+- **Liquid-glass RTL overlay & Visual Guide** with 6 states (`idle`, `listening`, `thinking`, `speaking`, `confirm`, `error`), interactive confirmation buttons, on-screen annotations (`box`, `arrow`, `label`, `cursor_target`, `dry_run_click`), and live multi-step workflow progress HUD.
+- **Live audio capture, VAD barge-in & global kill switch (`v1.2.0`):** Continuous background mic capture (`cpal` / PipeWire / PulseAudio / ALSA), real-time barge-in while Mana speaks/acts, OS-wide `Esc × 2` hook (Win32 / X11 with graceful Wayland fallback), and automatic **Mouse Override** interrupt when the user moves the pointer.
+- **Hybrid screen awareness & multi-step GUI workflows (`v1.1.0` / `v1.2.0`):** On-demand UI tree inspection, screenshot capture, OCR fallback, VLM planning, and bounded `Plan → Act → Observe → Verify` loops with stuck detection and per-step dry-run confirmation.
+- **MCP client support (`v1.1.0`):** Connect external stdio and HTTP/SSE MCP servers with hot-reload, namespaced tools, and safe-by-default confirmation policies.
 - **Safety-first confirmations:** Sensitive actions (`close_app`, `print_file`, `delete_file`, `sleep`, `shutdown`, `restart`, `empty_recycle_bin`) require explicit user approval in both the sidecar and the Rust host.
 - **Native Rust file search (`mana-platform::indexer`):** Fast in-memory search with Persian/Arabic normalization (`ي`/`ك`) and Persian extension aliases.
 - **Cross-platform OS control:** Volume, brightness, battery, Jalali/Shamsi date & time, clipboard, typing, window/media control, app launcher, screenshots, web lookup, reminders, and `.docx`/`.xlsx`/`.pptx`/`.pdf` creation.
@@ -56,7 +59,9 @@ Native OS Actions (crates/mana-platform: windows-rs / Linux zbus + PipeWire + sy
 ## Documentation
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Monorepo layout, runtime data flow, and platform capability matrix
-- [docs/IPC_PROTOCOL.md](docs/IPC_PROTOCOL.md) — Versioned NDJSON JSON-RPC 2.0 specification (13 canonical methods)
+- [docs/V1_1_DESIGN.md](docs/V1_1_DESIGN.md) — v1.1 screen awareness, visual guide overlay, barge-in/kill switch, and MCP client spec
+- [docs/V1_2_DESIGN.md](docs/V1_2_DESIGN.md) — v1.2 live audio runtime, OS input guard, and multi-step GUI workflow spec
+- [docs/IPC_PROTOCOL.md](docs/IPC_PROTOCOL.md) — Versioned NDJSON JSON-RPC 2.0 specification (18 canonical methods)
 - [docs/MIGRATION_V1.md](docs/MIGRATION_V1.md) — Upgrading from v0.4.0 and step-by-step build instructions
 - [docs/LICENSES.md](docs/LICENSES.md) — Full third-party license audit and v1.0 commercial-safety changes
 - [CHANGELOG.md](CHANGELOG.md) · [ROADMAP.md](ROADMAP.md)

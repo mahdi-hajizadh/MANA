@@ -5,6 +5,7 @@ pub mod error;
 pub mod kill_switch;
 pub mod pipeline;
 pub mod ring_buffer;
+pub mod runtime;
 pub mod source;
 pub mod vad;
 pub mod wake;
@@ -18,9 +19,11 @@ pub use pipeline::{
     AssistantActivity, AudioPipeline, BargeInConfig, PipelineConfig, PipelineEvent, PipelineState,
 };
 pub use ring_buffer::PcmRingBuffer;
+pub use runtime::{AudioRuntimeController, AudioRuntimeStatus};
 pub use source::{
-    list_input_devices, noise_frame, silence_frame, sine_wave_frame, speech_like_frame,
-    AudioDeviceInfo, AudioSource, CaptureBackend, MockAudioSource, SubprocessAudioSource,
+    list_input_devices, noise_frame, open_default_capture_source, silence_frame, sine_wave_frame,
+    speech_like_frame, AudioDeviceInfo, AudioSource, CaptureBackend, MockAudioSource,
+    SubprocessAudioSource,
 };
 #[cfg(feature = "cpal-capture")]
 pub use source::CpalAudioSource;
